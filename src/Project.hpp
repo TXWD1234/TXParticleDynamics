@@ -345,7 +345,7 @@ private:
 			u32* src; // root of primary sort bucket
 			u32* id; // root of primary object id
 			u32* index; // BucketIndex
-			GridSystemBufferSorter_impl sorter;
+			u32* dest; // root of destination array
 		};
 		template <class... Args>
 		void operator()(std::variant<Args...>& varg) {
@@ -354,7 +354,7 @@ private:
 				for (u32 stride = 0; stride < arg.primaryIndexStrideCount; stride++) {
 					u32 index = bucket + stride * arg.RadixBucketCount;
 					for (u32 i = arg.primaryIndex[index]; i < arg.primaryIndex[index + 1]; i++)
-						arg.sorter(arg.id[i], arg.index[arg.src[i]]++);
+						arg.dest[arg.index[arg.src[i]]++] = arg.id[i];
 				}
 			}
 		}
@@ -631,6 +631,10 @@ private:
 			// ================ Interface Data ================
 
 			std::vector<u32> indexArray; // master index array
+			// destination array, aligned to new position array sorted in grid
+			// order, mapped by master index array, storing source index from
+			// previous position array
+			std::vector<u32> destArray;
 
 		public:
 			// ================ Meta Data ================
@@ -716,6 +720,7 @@ private:
 
 			void initBuffers_impl(u32 n, u32 gn, u32 t) {
 				indexArray.resize(sq(gn) + 1);
+				destArray.resize(n);
 
 				m_data.sourcePSABase = SBuffer<u32>(t + 1);
 				m_data.sourcePSABase.data[0] = 0;
@@ -858,20 +863,20 @@ private:
 			}
 
 			/**
-		 * The transformation of m_data.primarySortBucketIndex array
-		 * Upon close inspection, a consistent pattern appears during primary
-		 * sort: all references to primary sort bucket index duuring primary
-		 * sort has an offset of 1. which means there's an untouched slot at
-		 * the very start of the bucket index array with constant value of 0.
-		 * After primary sort, all indices in primary bucket index array
-		 * becomes end, which means the entire thing effectively shifted left
-		 * by one slot. and now in secondary sort, all references to primary
-		 * sort are without the 1 slot offset, which means now that one slot
-		 * at the front became the one slot erased by previously shifting it
-		 * to left by one slot. and the value of that slot is always 0, since
-		 * it's an exclusive psa. therefore during the secondary sort, the
-		 * primary bucket index is still a perfect exlusive psa.
-		 */
+			 * The transformation of m_data.primarySortBucketIndex array
+			 * Upon close inspection, a consistent pattern appears during primary
+			 * sort: all references to primary sort bucket index duuring primary
+			 * sort has an offset of 1. which means there's an untouched slot at
+			 * the very start of the bucket index array with constant value of 0.
+			 * After primary sort, all indices in primary bucket index array
+			 * becomes end, which means the entire thing effectively shifted left
+			 * by one slot. and now in secondary sort, all references to primary
+			 * sort are without the 1 slot offset, which means now that one slot
+			 * at the front became the one slot erased by previously shifting it
+			 * to left by one slot. and the value of that slot is always 0, since
+			 * it's an exclusive psa. therefore during the secondary sort, the
+			 * primary bucket index is still a perfect exlusive psa.
+			 */
 
 			void constructSecondarySort_impl() {
 				constructSecondarySortBucketElementCount_impl();
@@ -880,20 +885,20 @@ private:
 				constructSecondarySortIndexArray_impl();
 			}
 			/**
-		 * Counts the element of each thread partition.
-		 * After this process, m_data.secondarySortBucketIndex contains the
-		 * element count of each thread in each bucket. Note that the buckets
-		 * now are secondary bucket, aka high bits.
-		 * 
-		 * Also constructs grid system indexArray.
-		 * False sharing when writing into indexArray is avoided by deliberate
-		 * design: Each thread handles a certain count of complete buckets from primary
-		 * sort, which are also the lower bits of the grid index. Which means,
-		 * every thread writes to contiguous strides in indexArray. And by
-		 * partitioning the buckets such that every thread process bucket count
-		 * that are multiples of a cache line size, false sharing is completely
-		 * avoided.
-		 */
+			 * Counts the element of each thread partition.
+			 * After this process, m_data.secondarySortBucketIndex contains the
+			 * element count of each thread in each bucket. Note that the buckets
+			 * now are secondary bucket, aka high bits.
+			 * 
+			 * Also constructs grid system indexArray.
+			 * False sharing when writing into indexArray is avoided by deliberate
+			 * design: Each thread handles a certain count of complete buckets from primary
+			 * sort, which are also the lower bits of the grid index. Which means,
+			 * every thread writes to contiguous strides in indexArray. And by
+			 * partitioning the buckets such that every thread process bucket count
+			 * that are multiples of a cache line size, false sharing is completely
+			 * avoided.
+			 */
 			void constructSecondarySortBucketElementCount_impl() {
 				std::fill(indexArray.begin(), indexArray.end(), 0);
 				threadRunFencedProcess_impl(
@@ -978,7 +983,7 @@ private:
 						            m_data.primarySortObjectID.data,
 						            m_data.secondarySortBucketIndex.data +
 						                i * m_state.RadixBucketCount,
-						            m_source->sorter });
+						            destArray.data() });
 						    begin += m_data.secondarySortDistribution.data[i];
 					    }
 				    });
