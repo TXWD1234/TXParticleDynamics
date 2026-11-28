@@ -14,6 +14,7 @@
 #include <bit>
 #include <cmath>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 
 // ########################################
@@ -43,16 +44,14 @@ struct EngineConfig {
 class Engine {
 public:
 	Engine(EngineParameters param, EngineConfig config)
-	    : m_param(param.SubstepCount, param.ObjectRadius,
-		          lastPowTwo(static_cast<u32>(std::ceil(1.0 / param.ObjectRadius)))),
+	    : m_param(param.SubstepCount, param.ObjectRadius),
 	      m_data(tx::AlternatingBuffer<vec2>(param.MaxEntityCount),
 		         tx::AlternatingBuffer<vec2>(param.MaxEntityCount),
 		         std::vector<vec2>(param.MaxEntityCount)),
 	      m_config(config), m_threads(param.ThreadCount),
 	      m_distor(m_threads),
-	      m_gs(param.MaxEntityCount, m_param.GridSideCellCount,
-		       m_threads, GridSystemBufferSorter_impl{ &m_data },
-		       m_state.threadStatusCounter.get()) {}
+	      m_gs(param.MaxEntityCount, m_param.ObjectRadius,
+		       m_threads, m_state.threadStatusCounter.get()) {}
 
 	Engine(const Engine& other) = delete;
 	Engine& operator=(const Engine& other) = delete;
@@ -103,7 +102,6 @@ private:
 	struct Parameters_impl {
 		u32 SubstepCount;
 		f32 ObjectRadius;
-		u32 GridSideCellCount;
 	} m_param;
 
 	struct Data_impl {
@@ -534,15 +532,13 @@ private:
 	public:
 		// ================ Lifetime ================
 
-		GridSystem_impl() = default;
-		GridSystem_impl(u32 MaxEntityCount, u32 SideCellCount,
+		GridSystem_impl(u32 MaxEntityCount, f32 ObjectRadius,
 		                std::span<Thread> threads,
-		                GridSystemBufferSorter_impl sorter,
 		                std::atomic<u32>* counter)
-		    : m_source({ {}, threads, Distributor(threads), sorter, counter }) {
-			initState_impl(MaxEntityCount, SideCellCount);
-			initBuffers_impl(MaxEntityCount, SideCellCount, threads.size());
-			initConstBuffers_impl();
+		    : m_source({}, threads, Distributor(threads), counter),
+		      m_state(lastPowTwo(static_cast<u32>(std::ceil(1.0 / ObjectRadius)))),
+		      m_master(MaxEntityCount, m_state.SideCellCount, &m_source) {
+			initBuffers_impl(MaxEntityCount, m_state.SideCellCount, threads.size());
 		}
 
 	public:
@@ -561,104 +557,475 @@ private:
 		}
 		u32 objectCount() { return indexArray.back(); }
 
+
+		u32 gridSideCellCount() { return m_master.m_state.SideCellCount * m_master.m_state.SubGridSideCellCount; }
+		u32 masterSideCellCount() { return m_master.m_state.SideCellCount; }
+		u32 subGridSideCellCount() { return m_master.m_state.SubGridSideCellCount; }
+
 	public:
 		// ================ Public Interface ================
 
 		void update(std::span<const vec2> posBuffer) {
 			m_source.pos = posBuffer;
-			construct_impl();
+			m_master.update();
 		}
+
+	private:
+		// ================ Data Types ================
+
+		// dynamic buffer that consist a element count member
+		template <class T>
+		struct DBuffer : public tx::BasicStorage<T> {
+			using BasicStorage<T>::BasicStorage;
+			u32 count = 0;
+		};
+		template <class T>
+		using SBuffer = tx::BasicStorage<T>;
+		// constant buffer containing value init once at startup
+		template <class T>
+		using CBuffer = tx::BasicStorage<T>;
 
 	private:
 		// ================ Grid System Data ================
 
+		// mapping index range in position array of each sub grid (master index array)
 		std::vector<u32> indexArray;
-
+		// mapping the offset of each sub grid in sub grid array
+		std::vector<u32> subGridArray;
+		// the array of all index arrays of all sub grid array
+		std::vector<u32> subGridIndexArray;
 
 	private:
-		// ================ Construction Data ================
+		// ================ Meta Data ================
 
 		struct Source_impl {
 			std::span<const vec2> pos;
 			std::span<Thread> threads;
 			Distributor distor;
-			GridSystemBufferSorter_impl sorter;
 			std::atomic<u32>* threadStatusCounter = nullptr;
 		} m_source;
 
 		struct State_impl {
 			u32 SideCellCount = 0;
-			u32 RadixDigit = 0;
-			u32 RadixBucketCount = 0;
 		} m_state;
 
-		struct Data_impl {
-			// dynamic buffer that consist a element count member
-			template <class T>
-			struct DBuffer : public tx::BasicStorage<T> {
-				using BasicStorage<T>::BasicStorage;
-				u32 count = 0;
-			};
-			template <class T>
-			using SBuffer = tx::BasicStorage<T>;
-			// constant buffer containing value init once at startup
-			template <class T>
-			using CBuffer = tx::BasicStorage<T>;
+	private:
+		// ================ Master Construction ================
 
-			// when reading names in here, add an imaginary "Array" suffix
+		class MasterGrid_impl {
+		public:
+			MasterGrid_impl(
+			    u32 MaxEntityCount, u32 SideCellCount, Source_impl* source)
+			    : m_source(source) {
+				initState_impl(SideCellCount);
+				initBuffers_impl(MaxEntityCount, m_state.SideCellCount, m_source->threads.size());
+				initConstBuffers_impl();
+			}
 
-			SBuffer<u32> sourcePSABase;
-			DBuffer<u32> sourceGridPosRaw;
-			DBuffer<u32> sourceGridPos;
-			DBuffer<u32> sourceObjectID;
-			SBuffer<u32> primarySortBucket; // {Buckets}[ThreadCount]
-			SBuffer<u32> primarySortObjectID; // parallel to primarySortBucket
-			// [RadixBucketCount][ThreadCount]
-			SBuffer<u32> primarySortBucketIndex; // store global index in bucket
-			SBuffer<u32> secondarySortBucketIndex;
-			SBuffer<u32> secondarySortBucketIndexSum;
-			CBuffer<u32> secondarySortDistribution; // per thread in bucket index
-			SBuffer<u32> secondarySortIndexArraySum;
+		public:
+			void update() {
+				construct_impl();
+			}
 
-			/**
+		public:
+			// ================ Interface Data ================
+
+			std::vector<u32> indexArray; // master index array
+
+		public:
+			// ================ Meta Data ================
+
+			Source_impl* m_source = nullptr;
+
+			struct State_impl {
+				u32 SideCellCount = 0;
+				u32 SubGridSideCellCount = 0;
+				u32 RadixDigit = 0;
+				u32 RadixBucketCount = 0;
+			} m_state;
+
+		private:
+			// ================ Runtime Data ================
+
+			struct Data_impl {
+				// when reading names in here, add an imaginary "Array" suffix
+
+				SBuffer<u32> sourcePSABase;
+				DBuffer<u32> sourceGridPosRaw;
+				DBuffer<u32> sourceGridPos;
+				DBuffer<u32> sourceObjectID;
+				SBuffer<u32> primarySortBucket; // {Buckets}[ThreadCount]
+				SBuffer<u32> primarySortObjectID; // parallel to primarySortBucket
+				// [RadixBucketCount][ThreadCount]
+				SBuffer<u32> primarySortBucketIndex; // store global index in bucket
+				SBuffer<u32> secondarySortBucketIndex;
+				SBuffer<u32> secondarySortBucketIndexSum;
+				CBuffer<u32> secondarySortDistribution; // per thread in bucket index
+				SBuffer<u32> secondarySortIndexArraySum;
+
+				/**
 			 * primarySortBucket and primarySortObjectID have dynamic size, but
 			 * because they are always accessed via index array, their size
 			 * does not matter, therefore are SBuffer but not DBuffer.
 			 */
-		} m_data;
+			} m_data;
 
-		void initState_impl(u32, u32 gn) {
-			m_state.SideCellCount = gn;
-			m_state.RadixBucketCount = gn;
-			m_state.RadixDigit = std::bit_width(sq(gn) - 1) / 2;
-		}
+			/// @param gn aggregate cell count
+			void initState_impl(u32 gn) {
+				// distribute master side cell count and sub grid cell count
+				u32 exponent = std::bit_width(gn - 1);
+				// the exponent master grid will take; any remaining exponents
+				// are taken by sub grid
+				u32 cutoff = 0;
+				// The range of the grid is deliberately hard bounded, because
+				// anything higher then 2^16 is utterly impossible in this
+				// architecture, bounded by hardware bandwidth.
+				// clang-format off
+				switch (exponent) {
+				case 1:  cutoff = 1;  break;
+				case 2:  cutoff = 2;  break;
+				case 3:  cutoff = 3;  break;
+				case 4:  cutoff = 4;  break;
+				case 5:  cutoff = 5;  break;
+				case 6:  cutoff = 6;  break;
+				case 7:  cutoff = 7;  break;
+				case 8:  cutoff = 8;  break; // gn == 256;   min radius = 0.001953126
+				case 9:  cutoff = 8;  break; // gn == 512;   min radius = 0.000976563
+				case 10: cutoff = 8;  break; // gn == 1024;  min radius = 0.000488282
+				case 11: cutoff = 8;  break; // gn == 2048;  min radius = 0.000244141
+				case 12: cutoff = 8;  break; // gn == 4096;  min radius = 0.000122071
+				case 13: cutoff = 9;  break; // gn == 8192;  min radius = 0.000061036
+				case 14: cutoff = 9;  break; // gn == 16384; min radius = 0.000030518
+				case 15: cutoff = 10; break; // gn == 32768; min radius = 0.000015259
+				case 16: cutoff = 10; break; // gn == 65536; min radius = 0.000007630
+				// clang-format on
+				default:
+					throw std::runtime_error(
+					    std::format("Grid side cell count exceed upper limit. "
+						            "Hint: Object radius too small. "
+						            "SideCellCount = {}",
+						            gn));
+				}
+
+				m_state.SideCellCount = u32{ 1 } << cutoff;
+				m_state.SubGridSideCellCount = u32{ 1 } << (exponent - cutoff);
+
+				m_state.RadixBucketCount = m_state.SideCellCount;
+				m_state.RadixDigit = std::bit_width(sq(m_state.SideCellCount) - 1) / 2;
+			}
+
+			void initBuffers_impl(u32 n, u32 gn, u32 t) {
+				indexArray.resize(sq(gn) + 1);
+
+				m_data.sourcePSABase = SBuffer<u32>(t + 1);
+				m_data.sourcePSABase.data[0] = 0;
+				m_data.sourceGridPosRaw = DBuffer<u32>(n);
+				m_data.sourceGridPos = DBuffer<u32>(n);
+				m_data.sourceObjectID = DBuffer<u32>(n);
+				m_data.primarySortBucket = DBuffer<u32>(n);
+				m_data.primarySortObjectID = DBuffer<u32>(n);
+				m_data.primarySortBucketIndex = SBuffer<u32>(
+				    m_state.RadixBucketCount * t + 2);
+				m_data.primarySortBucketIndex.data[0] = 0;
+				m_data.secondarySortBucketIndex = SBuffer<u32>(
+				    m_state.RadixBucketCount * t);
+				m_data.secondarySortBucketIndexSum = SBuffer<u32>(
+				    m_state.RadixBucketCount);
+				m_data.secondarySortDistribution = CBuffer<u32>(t);
+				m_data.secondarySortIndexArraySum = SBuffer<u32>(t);
+			}
+			void initConstBuffers_impl() {
+				tx::distributePartitionsAligned(
+				    m_state.RadixBucketCount, m_source->threads.size(),
+				    tx::CacheLineCapacity<u32>,
+				    [this](u32 begin, u32 end, u32 tIndex) {
+					    m_data.secondarySortDistribution.data[tIndex] = end - begin;
+				    });
+			}
+
+		private:
+			// ================ Local Helpers ================
+
+			template <class Func>
+			void dispatchProcess_impl(u32 size, Func&& f) {
+				threadDispatchProcess_impl(
+				    size, m_source->threadStatusCounter,
+				    m_source->threads.size(), std::forward<Func>(f));
+			}
+			template <class Func>
+			void dispatchProcessAligned_impl(u32 size, u32 align, Func&& f) {
+				threadDispatchProcessAligned_impl(
+				    size, m_source->threadStatusCounter,
+				    m_source->threads.size(), align, std::forward<Func>(f));
+			}
+
+		private:
+			// ================ Construction Logic Implementation ================
+
+			void construct_impl() {
+				m_source->distor.reset();
+				constructSource_impl();
+				constructPrimarySort_impl();
+				constructSecondarySort_impl();
+			}
+
+			void constructSource_impl() {
+				constructSourceGridPosRaw_impl();
+				constructSourceMeta_impl();
+				constructSourceCompose_impl();
+			}
+			void constructSourceGridPosRaw_impl() {
+				m_data.sourceGridPosRaw.count = m_source->pos.size();
+				dispatchProcess_impl(
+				    m_source->pos.size(), [this](u32 begin, u32 end) {
+					    threadAssignFenced_impl<TaskGSConstructSourceGridPos>(
+					        m_source->distor, m_source->threadStatusCounter,
+					        TaskGSConstructSourceGridPos::Argument{
+					            m_source->pos.data() + begin,
+					            m_data.sourceGridPosRaw.data + begin, end - begin,
+					            m_state.SideCellCount });
+				    });
+			}
+			void constructSourceMeta_impl() {
+				// DevNote: potential optimization: multi-thread
+				tx::distributePartitions(
+				    m_data.sourceGridPosRaw.count, m_source->threads.size(),
+				    [this](u32 begin, u32 end, u32 tIndex) {
+					    // count valid grid pos in range and construct psa
+					    tIndex++;
+					    u32 acc = 0;
+					    for (u32 i = begin; i < end; i++) {
+						    acc += m_data.sourceGridPosRaw.data[i] != u32{ 0xFFFFFFFF };
+					    }
+					    m_data.sourcePSABase.data[tIndex] =
+					        m_data.sourcePSABase.data[tIndex - 1] + acc;
+				    });
+				m_data.sourceGridPos.count =
+				    m_data.sourcePSABase.data[m_data.sourcePSABase.size - 1];
+				m_data.sourceObjectID.count = m_data.sourceGridPos.count;
+			}
+			void constructSourceCompose_impl() {
+				dispatchProcess_impl(
+				    m_data.sourceGridPosRaw.count, [this](u32 begin, u32 end, u32 tIndex) {
+					    threadAssignFenced_impl<TaskGSConstructSourceCompose>(
+					        m_source->distor, m_source->threadStatusCounter,
+					        TaskGSConstructSourceCompose::Argument{
+					            m_data.sourceGridPos.data + m_data.sourcePSABase.data[tIndex],
+					            m_data.sourceObjectID.data + m_data.sourcePSABase.data[tIndex],
+					            m_data.sourceGridPosRaw.data + begin,
+					            end - begin, begin });
+				    });
+			}
+
+			void constructPrimarySort_impl() {
+				constructPrimarySortBucketIndex_impl();
+				constructParimarySortSort_impl();
+			}
+			// counting
+			void constructPrimarySortBucketIndex_impl() {
+				dispatchProcess_impl(
+				    m_data.sourceGridPos.count, [this](u32 begin, u32 end, u32 tIndex) {
+					    threadAssignFenced_impl<TaskGSConstructPrimarySortBucketIndex>(
+					        m_source->distor, m_source->threadStatusCounter,
+					        TaskGSConstructPrimarySortBucketIndex::Argument{
+					            m_state.RadixDigit, m_state.RadixBucketCount,
+					            begin, m_data.sourceGridPos.data + begin, end - begin,
+					            m_data.primarySortBucketIndex.data + 1 +
+					                tIndex * m_state.RadixBucketCount });
+				    });
+
+				// random patch from Gemini
+				m_data.primarySortBucketIndex
+				    .data[m_source->threads.size() *
+					          m_state.RadixBucketCount +
+					      1] = m_data.sourceGridPos.count;
+			}
+			// sorting
+			void constructParimarySortSort_impl() {
+				dispatchProcess_impl(
+				    m_data.sourceGridPos.count, [this](u32 begin, u32 end, u32 tIndex) {
+					    threadAssignFenced_impl<TaskGSConstructPrimarySortSort>(
+					        m_source->distor, m_source->threadStatusCounter,
+					        TaskGSConstructPrimarySortSort::Argument{
+					            m_state.RadixDigit,
+					            m_data.primarySortBucketIndex.data + 1 +
+					                tIndex * m_state.RadixBucketCount,
+					            m_data.sourceGridPos.data + begin,
+					            m_data.primarySortBucket.data,
+					            m_data.primarySortObjectID.data,
+					            end - begin, m_data.sourceObjectID.data + begin });
+				    });
+			}
+
+			/**
+		 * The transformation of m_data.primarySortBucketIndex array
+		 * Upon close inspection, a consistent pattern appears during primary
+		 * sort: all references to primary sort bucket index duuring primary
+		 * sort has an offset of 1. which means there's an untouched slot at
+		 * the very start of the bucket index array with constant value of 0.
+		 * After primary sort, all indices in primary bucket index array
+		 * becomes end, which means the entire thing effectively shifted left
+		 * by one slot. and now in secondary sort, all references to primary
+		 * sort are without the 1 slot offset, which means now that one slot
+		 * at the front became the one slot erased by previously shifting it
+		 * to left by one slot. and the value of that slot is always 0, since
+		 * it's an exclusive psa. therefore during the secondary sort, the
+		 * primary bucket index is still a perfect exlusive psa.
+		 */
+
+			void constructSecondarySort_impl() {
+				constructSecondarySortBucketElementCount_impl();
+				constructSecondarySortBucketIndex_impl();
+				constructSecondarySortSort_impl();
+				constructSecondarySortIndexArray_impl();
+			}
+			/**
+		 * Counts the element of each thread partition.
+		 * After this process, m_data.secondarySortBucketIndex contains the
+		 * element count of each thread in each bucket. Note that the buckets
+		 * now are secondary bucket, aka high bits.
+		 * 
+		 * Also constructs grid system indexArray.
+		 * False sharing when writing into indexArray is avoided by deliberate
+		 * design: Each thread handles a certain count of complete buckets from primary
+		 * sort, which are also the lower bits of the grid index. Which means,
+		 * every thread writes to contiguous strides in indexArray. And by
+		 * partitioning the buckets such that every thread process bucket count
+		 * that are multiples of a cache line size, false sharing is completely
+		 * avoided.
+		 */
+			void constructSecondarySortBucketElementCount_impl() {
+				std::fill(indexArray.begin(), indexArray.end(), 0);
+				threadRunFencedProcess_impl(
+				    m_source->threadStatusCounter, m_source->threads.size(),
+				    [this] {
+					    u32 begin = 0;
+					    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
+						    threadAssignFenced_impl<TaskGSConstructSecondarySortBucketElementCount>(
+						        m_source->distor, m_source->threadStatusCounter,
+						        TaskGSConstructSecondarySortBucketElementCount::Argument{
+						            m_state.RadixDigit, m_state.RadixBucketCount,
+						            m_data.primarySortBucketIndex.data, begin,
+						            m_data.secondarySortDistribution.data[i],
+						            m_data.secondarySortDistribution.size,
+						            m_data.primarySortBucket.data,
+						            m_data.secondarySortBucketIndex.data +
+						                i * m_state.RadixBucketCount,
+						            indexArray.data() });
+						    begin += m_data.secondarySortDistribution.data[i];
+					    }
+				    });
+			}
+			/**
+		 * Using the element count data from
+		 * constructSecondarySortBucketElementCount_impl, this process compose
+		 * the actual bucket index array by building a stride psa
+		 */
+			void constructSecondarySortBucketIndex_impl() {
+				threadRunFencedProcess_impl(
+				    m_source->threadStatusCounter, m_source->threads.size(),
+				    [this] {
+					    u32 begin = 0;
+					    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
+						    threadAssignFenced_impl<TaskGSConstructSecondarySortBucketIndexSum>(
+						        m_source->distor, m_source->threadStatusCounter,
+						        TaskGSConstructSecondarySortBucketIndexSum::Argument{
+						            static_cast<u32>(m_source->threads.size()),
+						            m_state.RadixBucketCount,
+						            m_data.secondarySortBucketIndex.data + begin,
+						            m_data.secondarySortDistribution.data[i],
+						            m_data.secondarySortBucketIndexSum.data + begin });
+						    begin += m_data.secondarySortDistribution.data[i];
+					    }
+				    });
+				u32 acc = 0;
+				for (u32 i = 0; i < m_state.RadixBucketCount; i++) {
+					u32 old = acc;
+					acc += m_data.secondarySortBucketIndexSum.data[i];
+					m_data.secondarySortBucketIndexSum.data[i] = old;
+				}
+				threadRunFencedProcess_impl(
+				    m_source->threadStatusCounter, m_source->threads.size(),
+				    [this] {
+					    u32 begin = 0;
+					    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
+						    threadAssignFenced_impl<TaskGSConstructSecondarySortBucketIndexPSA>(
+						        m_source->distor, m_source->threadStatusCounter,
+						        TaskGSConstructSecondarySortBucketIndexPSA::Argument{
+						            static_cast<u32>(m_source->threads.size()),
+						            m_state.RadixBucketCount,
+						            m_data.secondarySortBucketIndex.data + begin,
+						            m_data.secondarySortDistribution.data[i],
+						            m_data.secondarySortBucketIndexSum.data + begin });
+						    begin += m_data.secondarySortDistribution.data[i];
+					    }
+				    });
+			}
+			void constructSecondarySortSort_impl() {
+				threadRunFencedProcess_impl(
+				    m_source->threadStatusCounter, m_source->threads.size(),
+				    [this] {
+					    u32 begin = 0;
+					    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
+						    threadAssignFenced_impl<TaskGSConstructSecondarySortSort>(
+						        m_source->distor, m_source->threadStatusCounter,
+						        TaskGSConstructSecondarySortSort::Argument{
+						            m_state.RadixBucketCount,
+						            m_data.primarySortBucketIndex.data + begin,
+						            m_data.secondarySortDistribution.data[i],
+						            static_cast<u32>(m_data.secondarySortDistribution.size),
+						            m_data.primarySortBucket.data,
+						            m_data.primarySortObjectID.data,
+						            m_data.secondarySortBucketIndex.data +
+						                i * m_state.RadixBucketCount,
+						            m_source->sorter });
+						    begin += m_data.secondarySortDistribution.data[i];
+					    }
+				    });
+			}
+			// construct psa of index array
+			void constructSecondarySortIndexArray_impl() {
+				dispatchProcessAligned_impl(
+				    indexArray.size(), tx::CacheLineCapacity<u32>,
+				    [this](u32 begin, u32 end, u32 tIndex) {
+					    threadAssignFenced_impl<
+					        TaskGSConstructSecondarySortIndexArraySum>(
+					        m_source->distor, m_source->threadStatusCounter,
+					        TaskGSConstructSecondarySortIndexArraySum::Argument{
+					            indexArray.data() + begin, end - begin,
+					            m_data.secondarySortIndexArraySum.data + tIndex });
+				    });
+				u32 acc = 0;
+				for (u32 i = 0; i < m_data.secondarySortIndexArraySum.size; i++) {
+					u32 old = acc;
+					acc += m_data.secondarySortIndexArraySum.data[i];
+					m_data.secondarySortIndexArraySum.data[i] = old;
+				}
+				dispatchProcessAligned_impl(
+				    indexArray.size(), tx::CacheLineCapacity<u32>,
+				    [this](u32 begin, u32 end, u32 tIndex) {
+					    threadAssignFenced_impl<
+					        TaskGSConstructSecondarySortIndexArrayPSA>(
+					        m_source->distor, m_source->threadStatusCounter,
+					        TaskGSConstructSecondarySortIndexArrayPSA::Argument{
+					            indexArray.data() + begin, end - begin,
+					            *(m_data.secondarySortIndexArraySum.data + tIndex) });
+				    });
+				indexArray.back() = m_data.sourceGridPos.count;
+			}
+		} m_master;
+
+		// ================ Construction Data ================
+
+
+
 		void initBuffers_impl(u32 n, u32 gn, u32 t) {
 			indexArray.resize(sq(gn) + 1);
-			m_data.sourcePSABase = Data_impl::SBuffer<u32>(t + 1);
-			m_data.sourcePSABase.data[0] = 0;
-			m_data.sourceGridPosRaw = Data_impl::DBuffer<u32>(n);
-			m_data.sourceGridPos = Data_impl::DBuffer<u32>(n);
-			m_data.sourceObjectID = Data_impl::DBuffer<u32>(n);
-			m_data.primarySortBucket = Data_impl::DBuffer<u32>(n);
-			m_data.primarySortObjectID = Data_impl::DBuffer<u32>(n);
-			m_data.primarySortBucketIndex = Data_impl::SBuffer<u32>(
-			    m_state.RadixBucketCount * t + 2);
-			m_data.primarySortBucketIndex.data[0] = 0;
-			m_data.secondarySortBucketIndex = Data_impl::SBuffer<u32>(
-			    m_state.RadixBucketCount * t);
-			m_data.secondarySortBucketIndexSum = Data_impl::SBuffer<u32>(
-			    m_state.RadixBucketCount);
-			m_data.secondarySortDistribution = Data_impl::CBuffer<u32>(t);
-			m_data.secondarySortIndexArraySum = Data_impl::SBuffer<u32>(t);
 		}
-		void initConstBuffers_impl() {
-			tx::distributePartitionsAligned(
-			    m_state.RadixBucketCount, m_source.threads.size(),
-			    tx::CacheLineCapacity<u32>,
-			    [this](u32 begin, u32 end, u32 tIndex) {
-				    m_data.secondarySortDistribution.data[tIndex] = end - begin;
-			    });
-		}
+
+
+
+
 
 	private:
 		// ================ Local Helpers ================
@@ -677,261 +1044,6 @@ private:
 		}
 
 	private:
-		// ================ GS Construction Logic ================
-
-		void construct_impl() {
-			m_source.distor.reset();
-			constructSource_impl();
-			constructPrimarySort_impl();
-			constructSecondarySort_impl();
-		}
-
-		void constructSource_impl() {
-			constructSourceGridPosRaw_impl();
-			constructSourceMeta_impl();
-			constructSourceCompose_impl();
-		}
-		void constructSourceGridPosRaw_impl() {
-			m_data.sourceGridPosRaw.count = m_source.pos.size();
-			dispatchProcess_impl(
-			    m_source.pos.size(), [this](u32 begin, u32 end) {
-				    threadAssignFenced_impl<TaskGSConstructSourceGridPos>(
-				        m_source.distor, m_source.threadStatusCounter,
-				        TaskGSConstructSourceGridPos::Argument{
-				            m_source.pos.data() + begin,
-				            m_data.sourceGridPosRaw.data + begin, end - begin,
-				            m_state.SideCellCount });
-			    });
-		}
-		void constructSourceMeta_impl() {
-			// DevNote: potential optimization: multi-thread
-			tx::distributePartitions(
-			    m_data.sourceGridPosRaw.count, m_source.threads.size(),
-			    [this](u32 begin, u32 end, u32 tIndex) {
-				    // count valid grid pos in range and construct psa
-				    tIndex++;
-				    u32 acc = 0;
-				    for (u32 i = begin; i < end; i++) {
-					    acc += m_data.sourceGridPosRaw.data[i] != u32{ 0xFFFFFFFF };
-				    }
-				    m_data.sourcePSABase.data[tIndex] =
-				        m_data.sourcePSABase.data[tIndex - 1] + acc;
-			    });
-			m_data.sourceGridPos.count =
-			    m_data.sourcePSABase.data[m_data.sourcePSABase.size - 1];
-			m_data.sourceObjectID.count = m_data.sourceGridPos.count;
-		}
-		void constructSourceCompose_impl() {
-			dispatchProcess_impl(
-			    m_data.sourceGridPosRaw.count, [this](u32 begin, u32 end, u32 tIndex) {
-				    threadAssignFenced_impl<TaskGSConstructSourceCompose>(
-				        m_source.distor, m_source.threadStatusCounter,
-				        TaskGSConstructSourceCompose::Argument{
-				            m_data.sourceGridPos.data + m_data.sourcePSABase.data[tIndex],
-				            m_data.sourceObjectID.data + m_data.sourcePSABase.data[tIndex],
-				            m_data.sourceGridPosRaw.data + begin,
-				            end - begin, begin });
-			    });
-		}
-
-		void constructPrimarySort_impl() {
-			constructPrimarySortBucketIndex_impl();
-			constructParimarySortSort_impl();
-		}
-		// counting
-		void constructPrimarySortBucketIndex_impl() {
-			dispatchProcess_impl(
-			    m_data.sourceGridPos.count, [this](u32 begin, u32 end, u32 tIndex) {
-				    threadAssignFenced_impl<TaskGSConstructPrimarySortBucketIndex>(
-				        m_source.distor, m_source.threadStatusCounter,
-				        TaskGSConstructPrimarySortBucketIndex::Argument{
-				            m_state.RadixDigit, m_state.RadixBucketCount,
-				            begin, m_data.sourceGridPos.data + begin, end - begin,
-				            m_data.primarySortBucketIndex.data + 1 +
-				                tIndex * m_state.RadixBucketCount });
-			    });
-
-			// random patch from Gemini
-			m_data.primarySortBucketIndex
-			    .data[m_source.threads.size() *
-				          m_state.RadixBucketCount +
-				      1] = m_data.sourceGridPos.count;
-		}
-		// sorting
-		void constructParimarySortSort_impl() {
-			dispatchProcess_impl(
-			    m_data.sourceGridPos.count, [this](u32 begin, u32 end, u32 tIndex) {
-				    threadAssignFenced_impl<TaskGSConstructPrimarySortSort>(
-				        m_source.distor, m_source.threadStatusCounter,
-				        TaskGSConstructPrimarySortSort::Argument{
-				            m_state.RadixDigit,
-				            m_data.primarySortBucketIndex.data + 1 +
-				                tIndex * m_state.RadixBucketCount,
-				            m_data.sourceGridPos.data + begin,
-				            m_data.primarySortBucket.data,
-				            m_data.primarySortObjectID.data,
-				            end - begin, m_data.sourceObjectID.data + begin });
-			    });
-		}
-
-		/**
-		 * The transformation of m_data.primarySortBucketIndex array
-		 * Upon close inspection, a consistent pattern appears during primary
-		 * sort: all references to primary sort bucket index duuring primary
-		 * sort has an offset of 1. which means there's an untouched slot at
-		 * the very start of the bucket index array with constant value of 0.
-		 * After primary sort, all indices in primary bucket index array
-		 * becomes end, which means the entire thing effectively shifted left
-		 * by one slot. and now in secondary sort, all references to primary
-		 * sort are without the 1 slot offset, which means now that one slot
-		 * at the front became the one slot erased by previously shifting it
-		 * to left by one slot. and the value of that slot is always 0, since
-		 * it's an exclusive psa. therefore during the secondary sort, the
-		 * primary bucket index is still a perfect exlusive psa.
-		 */
-
-		void constructSecondarySort_impl() {
-			constructSecondarySortBucketElementCount_impl();
-			constructSecondarySortBucketIndex_impl();
-			constructSecondarySortSort_impl();
-			constructSecondarySortIndexArray_impl();
-		}
-		/**
-		 * Counts the element of each thread partition.
-		 * After this process, m_data.secondarySortBucketIndex contains the
-		 * element count of each thread in each bucket. Note that the buckets
-		 * now are secondary bucket, aka high bits.
-		 * 
-		 * Also constructs grid system indexArray.
-		 * False sharing when writing into indexArray is avoided by deliberate
-		 * design: Each thread handles a certain count of complete buckets from primary
-		 * sort, which are also the lower bits of the grid index. Which means,
-		 * every thread writes to contiguous strides in indexArray. And by
-		 * partitioning the buckets such that every thread process bucket count
-		 * that are multiples of a cache line size, false sharing is completely
-		 * avoided.
-		 */
-		void constructSecondarySortBucketElementCount_impl() {
-			std::fill(indexArray.begin(), indexArray.end(), 0);
-			threadRunFencedProcess_impl(
-			    m_source.threadStatusCounter, m_source.threads.size(),
-			    [this] {
-				    u32 begin = 0;
-				    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
-					    threadAssignFenced_impl<TaskGSConstructSecondarySortBucketElementCount>(
-					        m_source.distor, m_source.threadStatusCounter,
-					        TaskGSConstructSecondarySortBucketElementCount::Argument{
-					            m_state.RadixDigit, m_state.RadixBucketCount,
-					            m_data.primarySortBucketIndex.data, begin,
-					            m_data.secondarySortDistribution.data[i],
-					            m_data.secondarySortDistribution.size,
-					            m_data.primarySortBucket.data,
-					            m_data.secondarySortBucketIndex.data +
-					                i * m_state.RadixBucketCount,
-					            indexArray.data() });
-					    begin += m_data.secondarySortDistribution.data[i];
-				    }
-			    });
-		}
-		/**
-		 * Using the element count data from
-		 * constructSecondarySortBucketElementCount_impl, this process compose
-		 * the actual bucket index array by building a stride psa
-		 */
-		void constructSecondarySortBucketIndex_impl() {
-			threadRunFencedProcess_impl(
-			    m_source.threadStatusCounter, m_source.threads.size(),
-			    [this] {
-				    u32 begin = 0;
-				    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
-					    threadAssignFenced_impl<TaskGSConstructSecondarySortBucketIndexSum>(
-					        m_source.distor, m_source.threadStatusCounter,
-					        TaskGSConstructSecondarySortBucketIndexSum::Argument{
-					            static_cast<u32>(m_source.threads.size()),
-					            m_state.RadixBucketCount,
-					            m_data.secondarySortBucketIndex.data + begin,
-					            m_data.secondarySortDistribution.data[i],
-					            m_data.secondarySortBucketIndexSum.data + begin });
-					    begin += m_data.secondarySortDistribution.data[i];
-				    }
-			    });
-			u32 acc = 0;
-			for (u32 i = 0; i < m_state.RadixBucketCount; i++) {
-				u32 old = acc;
-				acc += m_data.secondarySortBucketIndexSum.data[i];
-				m_data.secondarySortBucketIndexSum.data[i] = old;
-			}
-			threadRunFencedProcess_impl(
-			    m_source.threadStatusCounter, m_source.threads.size(),
-			    [this] {
-				    u32 begin = 0;
-				    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
-					    threadAssignFenced_impl<TaskGSConstructSecondarySortBucketIndexPSA>(
-					        m_source.distor, m_source.threadStatusCounter,
-					        TaskGSConstructSecondarySortBucketIndexPSA::Argument{
-					            static_cast<u32>(m_source.threads.size()),
-					            m_state.RadixBucketCount,
-					            m_data.secondarySortBucketIndex.data + begin,
-					            m_data.secondarySortDistribution.data[i],
-					            m_data.secondarySortBucketIndexSum.data + begin });
-					    begin += m_data.secondarySortDistribution.data[i];
-				    }
-			    });
-		}
-		void constructSecondarySortSort_impl() {
-			threadRunFencedProcess_impl(
-			    m_source.threadStatusCounter, m_source.threads.size(),
-			    [this] {
-				    u32 begin = 0;
-				    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
-					    threadAssignFenced_impl<TaskGSConstructSecondarySortSort>(
-					        m_source.distor, m_source.threadStatusCounter,
-					        TaskGSConstructSecondarySortSort::Argument{
-					            m_state.RadixBucketCount,
-					            m_data.primarySortBucketIndex.data + begin,
-					            m_data.secondarySortDistribution.data[i],
-					            static_cast<u32>(m_data.secondarySortDistribution.size),
-					            m_data.primarySortBucket.data,
-					            m_data.primarySortObjectID.data,
-					            m_data.secondarySortBucketIndex.data +
-					                i * m_state.RadixBucketCount,
-					            m_source.sorter });
-					    begin += m_data.secondarySortDistribution.data[i];
-				    }
-			    });
-		}
-		// construct psa of index array
-		void constructSecondarySortIndexArray_impl() {
-			dispatchProcessAligned_impl(
-			    indexArray.size(), tx::CacheLineCapacity<u32>,
-			    [this](u32 begin, u32 end, u32 tIndex) {
-				    threadAssignFenced_impl<
-				        TaskGSConstructSecondarySortIndexArraySum>(
-				        m_source.distor, m_source.threadStatusCounter,
-				        TaskGSConstructSecondarySortIndexArraySum::Argument{
-				            indexArray.data() + begin, end - begin,
-				            m_data.secondarySortIndexArraySum.data + tIndex });
-			    });
-			u32 acc = 0;
-			for (u32 i = 0; i < m_data.secondarySortIndexArraySum.size; i++) {
-				u32 old = acc;
-				acc += m_data.secondarySortIndexArraySum.data[i];
-				m_data.secondarySortIndexArraySum.data[i] = old;
-			}
-			dispatchProcessAligned_impl(
-			    indexArray.size(), tx::CacheLineCapacity<u32>,
-			    [this](u32 begin, u32 end, u32 tIndex) {
-				    threadAssignFenced_impl<
-				        TaskGSConstructSecondarySortIndexArrayPSA>(
-				        m_source.distor, m_source.threadStatusCounter,
-				        TaskGSConstructSecondarySortIndexArrayPSA::Argument{
-				            indexArray.data() + begin, end - begin,
-				            *(m_data.secondarySortIndexArraySum.data + tIndex) });
-			    });
-			indexArray.back() = m_data.sourceGridPos.count;
-		}
-
-
 	} m_gs;
 
 private:
@@ -1038,7 +1150,7 @@ private:
 	}
 
 	void updateCollision_impl() {
-		const u32 n = m_param.GridSideCellCount;
+		const u32 n = m_gs.gridSideCellCount();
 		for (u32 x = 1; x < n - 1; x++)
 			for (u32 y = 0; y < n - 1; y++)
 				updateCollisionGrid_impl<GridCellNeighbor::All>({ x, y });
@@ -1187,4 +1299,6 @@ private:
  * - [P06] polar coordinate grid system - a circle range
  * - [P07] cell-local position to increase floating point accuracy
  * - [P08] 2-level recursive grid for bigger coverage while mitigating cache explosion
+ * - [P09] Replace immediate sorter callback with a source index array and
+ *         expose it directly to allow per buffer copy
  */
