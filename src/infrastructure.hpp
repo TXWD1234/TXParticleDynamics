@@ -18,6 +18,7 @@
 #include <memory>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <variant>
 
 // ################################################
@@ -554,6 +555,206 @@ private:
 	tx::BasicStorage<T, Allocator> m_data;
 	i32 m_index = 0;
 	u32 m_bufferSize = 0, m_bufferCount = 0;
+};
+
+// ################ Dynamic Memory Management ################
+
+// spill buffer container. designed for case where majority of the requests
+// are less than or equal expectedSize, while occasionally demand may spike
+// Warning: do not use this if spike case happens often.
+template <class T, tx::allocator Allocator = std::allocator<T>>
+class SpillBuffer {
+
+public:
+	SpillBuffer(u32 expectedSize, const Allocator& alloc = Allocator{})
+	    : m_cache(expectedSize, alloc) {}
+
+	template <std::invocable<T*> Func>
+	void request(u32 size, Func&& f) {
+		if (m_cache.size >= size) [[likely]]
+			f(m_cache.data);
+		else {
+			tx::BasicStorage<T, Allocator> tempStorage(size, m_cache.allocator);
+			f(tempStorage.data);
+		}
+	}
+
+private:
+	tx::BasicStorage<T, Allocator> m_cache;
+};
+
+// Designed targeting flexibility and convenience.
+// The intended usage of this arena is to reuse dead buffer, part of a buffer
+// or an already allocated memory, thus avoiding unnecessary allocation.
+class DynamicArenaOverlay {
+public:
+	DynamicArenaOverlay() {}
+
+public:
+	// ================ Public Interface ================
+
+	u8* allocate(u32 size) {
+		u32 allocSize = tx::nextAlign(size, sizeof(u32)) + sizeof(Allocation);
+		allocSize = std::max(allocSize, static_cast<u32>(sizeof(Block)));
+
+		u32 blockOffset = seek_impl(allocSize);
+		if (blockOffset == 0) {
+			blockConstructFront_impl();
+			blockOffset = 1;
+		} else if (blockOffset == InvalidU32)
+			return nullptr;
+
+		return reinterpret_cast<u8*>(
+		    allocConstruct_impl(blockOffset, allocSize) + 1);
+	}
+
+	void free(u8* ptr) {
+		u32 offset = static_cast<u32>(ptr - m_data) - sizeof(Allocation);
+		Allocation* alloc = allocAt(offset);
+		Block* parent = blockAt(alloc->block);
+
+		// last allocation edge case
+		if (alloc->next == tx::InvalidU32) {
+			u32 size = parent->end() - offset;
+			parent->size -= size;
+			if (parent->size != 0)
+				// since after removing the size of the target allocation the
+				// size is still bigger then zero, at least one more allocation
+				// exists in this block
+				blockSecondLastAlloc_impl(alloc->block)->next = tx::InvalidU32;
+			return;
+		}
+
+		u32 size = alloc->next - offset;
+		u32 parentFirstAllocOffset = parent->offset + sizeof(Block);
+		u32 parentNewSize = offset - (parentFirstAllocOffset);
+		u32 blockOffset = alloc->next - sizeof(Block);
+		Block* block = blockConstruct_impl(blockOffset);
+		block->next = parent->next;
+		block->size = parent->size - parentNewSize - size;
+		/**
+		 * Since in this context there is no information about the previous
+		 * block, we cannot remove empty block (parent) here directly.
+		 */
+
+		if (offset != parentFirstAllocOffset) {
+			// update next ptr of previous allocation
+			Allocation* curr = allocAt(parentFirstAllocOffset);
+			while (curr->next != offset) {
+				curr = allocAt(curr->next);
+			}
+		}
+
+		// update all following allocs to new block
+		Allocation* curr = allocAt(alloc->next);
+		curr->block = blockOffset;
+		while (curr->next != tx::InvalidU32) {
+			curr = allocAt(curr->next);
+			curr->block = blockOffset;
+		}
+
+		parent->next = blockOffset;
+		parent->size = parentNewSize;
+	}
+
+private:
+	// ================ Data ================
+
+	u8* m_data;
+	u32 m_size;
+
+	u32 m_head = tx::InvalidU32;
+
+	struct Block : public tx::IndexRange {
+		//u32 prev = tx::InvalidU32; // previous block offset
+		u32 next = tx::InvalidU32; // next block offset
+
+		u32 end() const { return tx::IndexRange::end() + sizeof(Block); }
+	};
+	struct Allocation {
+		u32 block = tx::InvalidU32; // parent block offset
+		u32 next = tx::InvalidU32;
+	};
+
+private:
+	// ================ Helpers ================
+
+	Block* blockAt(u32 offset) { return impl::at<Block>(m_data + offset); }
+	Allocation* allocAt(u32 offset) { return impl::at<Allocation>(m_data + offset); }
+
+private:
+	// ================ Logic ================
+	/**
+	 * offset 0 is reserved as sentinal. allocation start at offset 1.
+	 */
+
+	// seek for a vacancy in the arena for an allocation
+	// also has side effect of removing any stale 0 sized blocks
+	// effectively a scan update
+	/// @return block offset; 0 is front; InvalidU32 is not found
+	/// @param size allocation size, include alloc header
+	u32 seek_impl(u32 size) {
+		if (m_head == tx::InvalidU32) return 0;
+		Block* curr = blockAt(m_head);
+		if (curr->offset >= size + sizeof(Block)) return 0;
+
+		while (curr->next != tx::InvalidU32) {
+			Block* next = blockAt(curr->next);
+			if (next->size == 0) {
+				blockRemove_impl(next, curr);
+				continue;
+			}
+			u32 diff = next->begin() - curr->end();
+			if (diff >= size) return curr->offset;
+			curr = next;
+		}
+		// at the end of all blocks
+		if (curr->end() + size <= m_size) return curr->offset;
+		return tx::InvalidU32;
+	}
+	void blockRemove_impl(Block* target, Block* prev) {
+		prev->next = target->next;
+	}
+
+	Block* blockConstruct_impl(u32 offset) {
+		return std::construct_at(reinterpret_cast<Block*>(m_data + offset),
+		                         IndexRange{ offset, 0 }, tx::InvalidU32);
+	}
+	Block* blockConstructFront_impl() {
+		Block* block = blockConstruct_impl(1);
+		block->next = m_head;
+		m_head = 1;
+		return block;
+	}
+
+	Allocation* allocConstruct_impl(u32 blockOffset, u32 size) {
+		Block* block = blockAt(blockOffset);
+		u32 offset = block->end();
+		if (block->size != 0)
+			blockLastAlloc_impl(blockOffset)->next = offset;
+		block->size += size;
+		return std::construct_at(
+		    reinterpret_cast<Allocation*>(m_data + offset),
+		    blockOffset, tx::InvalidU32);
+	}
+	// must be called with at least one allocation
+	Allocation* blockLastAlloc_impl(u32 blockOffset) {
+		Allocation* curr = allocAt(blockOffset + sizeof(Block));
+		while (curr->next != tx::InvalidU32)
+			curr = allocAt(curr->next);
+		return curr;
+	}
+	// must be called with at least two allocation
+	Allocation* blockSecondLastAlloc_impl(u32 blockOffset) {
+		Allocation* curr = allocAt(blockOffset + sizeof(Block));
+		while (curr->next != tx::InvalidU32) {
+			Allocation* next = allocAt(curr->next);
+			if (next->next == tx::InvalidU32) return curr;
+			curr = next;
+		}
+		// one allocation or data corruption
+		std::unreachable();
+	}
 };
 
 // ################ Camera System ################
