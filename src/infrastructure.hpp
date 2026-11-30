@@ -15,7 +15,6 @@
 #include <GLFW/glfw3.h>
 #include <atomic>
 #include <concepts>
-#include <cstddef>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -602,7 +601,7 @@ public:
 	// ================ Construction ================
 
 	DynamicArenaOverlay(void* data, u32 size, Config config = Config{})
-	    : m_data(static_cast<u8*>(data)), m_size(size) { init_impl(config); }
+	    : m_data(static_cast<u8*>(data)) { init_impl(size, config); }
 	DynamicArenaOverlay(std::span<u8> buffer, Config config = Config{})
 	    : DynamicArenaOverlay(buffer.data(), static_cast<u32>(buffer.size()), config) {}
 
@@ -643,24 +642,26 @@ public:
 			freeBlockUnlink_impl(offset);
 	}
 
+public:
+	// ================ Allocator ================
+
 private:
 	// ================ Data ================
 
 	u8* m_data;
-	u32 m_size;
 
 	// arena header
 	// stores the meta data of the arena
 
 	struct ArenaHeader {
+		u32 size; // size of the entire buffer
+		// free head; offset pointing to the last freed block in the chain
 		u32 head;
 		Config config;
 	};
 
-	// free head; offset pointing to the last freed block in the chain
-	// packed into the buffer to make the overlay object stateless.
-
 	static constexpr u32 AvailableBufferOffset = sizeof(ArenaHeader);
+	u32& m_size() const { return impl::at<ArenaHeader>(m_data)->size; }
 	u32& m_head() const { return impl::at<ArenaHeader>(m_data)->head; }
 	Config& m_config() const { return impl::at<ArenaHeader>(m_data)->config; }
 
@@ -712,31 +713,32 @@ private:
 	 * All allocation must be at least sizeof(FreeBlockMeta).
 	 */
 
-	void init_impl(Config config) {
+	void init_impl(u32 size, Config config) {
 		// null guard
 		if (!m_data) throw std::runtime_error(
 			"Bad construction. Invalid pointer provided.");
 
 		// truncate to align to sizeof(u32)
-		m_size = (m_size & ~(sizeof(u32) - 1));
+		size = (size & ~(sizeof(u32) - 1));
 		// tiny buffer guard
-		if (m_size < sizeof(ArenaHeader) + sizeof(Block) + sizeof(FreeBlockMeta))
+		if (size < sizeof(ArenaHeader) + sizeof(Block) + sizeof(FreeBlockMeta))
 			throw std::runtime_error(
 			    std::format(
 			        "Bad construction. Insufficient buffer size provided. "
 			        "size = {}; minimumSize = {}",
-			        m_size, sizeof(ArenaHeader) + sizeof(Block) + sizeof(FreeBlockMeta)));
+			        size, sizeof(ArenaHeader) + sizeof(Block) + sizeof(FreeBlockMeta)));
 
 		// init header
 		ArenaHeader* header = impl::construct<ArenaHeader>(m_data);
-		header->config = config;
+		header->size = size;
 		header->head = AvailableBufferOffset;
+		header->config = config;
 
 		// init start up state
 		// the entire buffer is just a big free block
 		blockConstruct_impl(AvailableBufferOffset);
 		blockSetSize(AvailableBufferOffset,
-		             m_size - AvailableBufferOffset - sizeof(Block));
+		             size - AvailableBufferOffset - sizeof(Block));
 		blockFree_impl(AvailableBufferOffset);
 	}
 
@@ -786,7 +788,7 @@ private:
 	// update prev size of the back block of a block
 	void blockUpdatePrevSize_impl(u32 offset) {
 		u32 nextBlockOffset = blockEnd(offset);
-		if (nextBlockOffset < m_size)
+		if (nextBlockOffset < m_size())
 			blockAt(nextBlockOffset)->prevSize = blockSize(offset);
 	}
 
@@ -846,7 +848,7 @@ private:
 	bool freeBlockAttemptMergeBack_impl(u32 offset) {
 		u32 other = blockEnd(offset);
 		// guard no back block; guard non-free block
-		if (other >= m_size || !blockIsFree(other)) return false;
+		if (other >= m_size() || !blockIsFree(other)) return false;
 		if (freeBlockLinked_impl(other)) freeBlockUnlink_impl(other);
 		freeBlockMerge_impl(offset, other);
 		return true;
