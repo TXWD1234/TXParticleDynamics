@@ -15,7 +15,9 @@
 #include <GLFW/glfw3.h>
 #include <atomic>
 #include <concepts>
+#include <cstddef>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -583,78 +585,62 @@ private:
 	tx::BasicStorage<T, Allocator> m_cache;
 };
 
+struct DynamicArenaOverlayConfig {
+	// The threshold of size in bytes of which a free block will be
+	// evicted (unlinked) from the free list to reduce allocation overhead
+	// when it is under.
+	u32 EvictionThreshold = 32;
+};
 // Designed targeting flexibility and convenience.
 // The intended usage of this arena is to reuse dead buffer, part of a buffer
 // or an already allocated memory, thus avoiding unnecessary allocation.
 class DynamicArenaOverlay {
 public:
-	DynamicArenaOverlay() {}
+	using Config = DynamicArenaOverlayConfig;
+
+public:
+	// ================ Construction ================
+
+	DynamicArenaOverlay(void* data, u32 size, Config config = Config{})
+	    : m_data(static_cast<u8*>(data)), m_size(size) { init_impl(config); }
+	DynamicArenaOverlay(std::span<u8> buffer, Config config = Config{})
+	    : DynamicArenaOverlay(buffer.data(), static_cast<u32>(buffer.size()), config) {}
+
+	DynamicArenaOverlay(const DynamicArenaOverlay& other) = default;
+	DynamicArenaOverlay& operator=(const DynamicArenaOverlay& other) = default;
+	DynamicArenaOverlay(DynamicArenaOverlay&& other) = default;
+	DynamicArenaOverlay& operator=(DynamicArenaOverlay&& other) = default;
 
 public:
 	// ================ Public Interface ================
 
 	u8* allocate(u32 size) {
-		u32 allocSize = tx::nextAlign(size, sizeof(u32)) + sizeof(Allocation);
-		allocSize = std::max(allocSize, static_cast<u32>(sizeof(Block)));
+		if (size == 0) return nullptr;
+		u32 allocSize = std::max(
+		    tx::nextAlign(size, sizeof(u32)),
+		    static_cast<u32>(sizeof(FreeBlockMeta)));
 
 		u32 blockOffset = seek_impl(allocSize);
-		if (blockOffset == 0) {
-			blockConstructFront_impl();
-			blockOffset = 1;
-		} else if (blockOffset == InvalidU32)
-			return nullptr;
+		if (blockOffset == tx::InvalidU32) return nullptr;
 
 		return reinterpret_cast<u8*>(
-		    allocConstruct_impl(blockOffset, allocSize) + 1);
+		    blockAt(freeBlockAlloc_impl(blockOffset, allocSize)) + 1);
 	}
 
 	void free(u8* ptr) {
-		u32 offset = static_cast<u32>(ptr - m_data) - sizeof(Allocation);
-		Allocation* alloc = allocAt(offset);
-		Block* parent = blockAt(alloc->block);
+		if (!ptr) return;
+		u32 offset = static_cast<u32>(ptr - m_data) - sizeof(Block);
+		blockFree_impl(offset);
 
-		// last allocation edge case
-		if (alloc->next == tx::InvalidU32) {
-			u32 size = parent->end() - offset;
-			parent->size -= size;
-			if (parent->size != 0)
-				// since after removing the size of the target allocation the
-				// size is still bigger then zero, at least one more allocation
-				// exists in this block
-				blockSecondLastAlloc_impl(alloc->block)->next = tx::InvalidU32;
-			return;
-		}
+		// merge
+		u32 newOffset = freeBlockAttemptMergeFront_impl(offset);
+		if (newOffset == offset) freeBlockLink_impl(offset);
+		offset = newOffset;
+		freeBlockAttemptMergeBack_impl(offset);
 
-		u32 size = alloc->next - offset;
-		u32 parentFirstAllocOffset = parent->offset + sizeof(Block);
-		u32 parentNewSize = offset - (parentFirstAllocOffset);
-		u32 blockOffset = alloc->next - sizeof(Block);
-		Block* block = blockConstruct_impl(blockOffset);
-		block->next = parent->next;
-		block->size = parent->size - parentNewSize - size;
-		/**
-		 * Since in this context there is no information about the previous
-		 * block, we cannot remove empty block (parent) here directly.
-		 */
-
-		if (offset != parentFirstAllocOffset) {
-			// update next ptr of previous allocation
-			Allocation* curr = allocAt(parentFirstAllocOffset);
-			while (curr->next != offset) {
-				curr = allocAt(curr->next);
-			}
-		}
-
-		// update all following allocs to new block
-		Allocation* curr = allocAt(alloc->next);
-		curr->block = blockOffset;
-		while (curr->next != tx::InvalidU32) {
-			curr = allocAt(curr->next);
-			curr->block = blockOffset;
-		}
-
-		parent->next = blockOffset;
-		parent->size = parentNewSize;
+		// evict
+		if (blockSize(offset) <= m_config().EvictionThreshold)
+			freeBlockUnlink_impl(offset);
 	}
 
 private:
@@ -663,97 +649,215 @@ private:
 	u8* m_data;
 	u32 m_size;
 
-	u32 m_head = tx::InvalidU32;
+	// arena header
+	// stores the meta data of the arena
 
-	struct Block : public tx::IndexRange {
-		//u32 prev = tx::InvalidU32; // previous block offset
-		u32 next = tx::InvalidU32; // next block offset
-
-		u32 end() const { return tx::IndexRange::end() + sizeof(Block); }
+	struct ArenaHeader {
+		u32 head;
+		Config config;
 	};
-	struct Allocation {
-		u32 block = tx::InvalidU32; // parent block offset
+
+	// free head; offset pointing to the last freed block in the chain
+	// packed into the buffer to make the overlay object stateless.
+
+	static constexpr u32 AvailableBufferOffset = sizeof(ArenaHeader);
+	u32& m_head() const { return impl::at<ArenaHeader>(m_data)->head; }
+	Config& m_config() const { return impl::at<ArenaHeader>(m_data)->config; }
+
+
+	/**
+	 * All sizes are pure available size, which does not include Block header.
+	 */
+
+	struct Block {
+		// default constructed block is not free
+		u32 flag_size = SizeMask; // { bool free : 1; u32 size : 31; }
+		u32 prevSize = tx::InvalidU32; // size of physically previous block
+	};
+	struct FreeBlockMeta {
+		u32 prev = tx::InvalidU32;
 		u32 next = tx::InvalidU32;
 	};
 
 private:
 	// ================ Helpers ================
 
-	Block* blockAt(u32 offset) { return impl::at<Block>(m_data + offset); }
-	Allocation* allocAt(u32 offset) { return impl::at<Allocation>(m_data + offset); }
+	Block* blockAt(u32 offset) const { return impl::at<Block>(m_data + offset); }
+	FreeBlockMeta* freeBlockAt(u32 offset) {
+		return impl::at<FreeBlockMeta>(m_data + offset + sizeof(Block));
+	}
+
+	// ---------------- Block Interpreter ----------------
+
+	static constexpr u32 FreeMask = 1u << 31;
+	static constexpr u32 SizeMask = ~FreeMask;
+
+	bool blockIsFree(u32 offset) const { return (blockAt(offset)->flag_size & FreeMask) != 0; }
+	void blockSetFree(u32 offset, bool free) {
+		u32& flag_size = blockAt(offset)->flag_size;
+		flag_size = (flag_size & SizeMask) | (static_cast<u32>(free) << 31);
+	}
+	u32 blockSize(u32 offset) const { return blockAt(offset)->flag_size & SizeMask; }
+	void blockSetSize(u32 offset, u32 size) {
+		u32& flag_size = blockAt(offset)->flag_size;
+		flag_size = (flag_size & FreeMask) | (size & SizeMask);
+	}
+
+	u32 blockBegin(u32 offset) const { return offset + sizeof(Block); }
+	u32 blockEnd(u32 offset) const { return offset + sizeof(Block) + blockSize(offset); }
 
 private:
-	// ================ Logic ================
+	// ================ Logic Implementation ================
 	/**
-	 * offset 0 is reserved as sentinal. allocation start at offset 1.
+	 * All allocation must be at least sizeof(FreeBlockMeta).
 	 */
 
-	// seek for a vacancy in the arena for an allocation
-	// also has side effect of removing any stale 0 sized blocks
-	// effectively a scan update
-	/// @return block offset; 0 is front; InvalidU32 is not found
-	/// @param size allocation size, include alloc header
-	u32 seek_impl(u32 size) {
-		if (m_head == tx::InvalidU32) return 0;
-		Block* curr = blockAt(m_head);
-		if (curr->offset >= size + sizeof(Block)) return 0;
+	void init_impl(Config config) {
+		// null guard
+		if (!m_data) throw std::runtime_error(
+			"Bad construction. Invalid pointer provided.");
 
-		while (curr->next != tx::InvalidU32) {
-			Block* next = blockAt(curr->next);
-			if (next->size == 0) {
-				blockRemove_impl(next, curr);
-				continue;
-			}
-			u32 diff = next->begin() - curr->end();
-			if (diff >= size) return curr->offset;
-			curr = next;
+		// truncate to align to sizeof(u32)
+		m_size = (m_size & ~(sizeof(u32) - 1));
+		// tiny buffer guard
+		if (m_size < sizeof(ArenaHeader) + sizeof(Block) + sizeof(FreeBlockMeta))
+			throw std::runtime_error(
+			    std::format(
+			        "Bad construction. Insufficient buffer size provided. "
+			        "size = {}; minimumSize = {}",
+			        m_size, sizeof(ArenaHeader) + sizeof(Block) + sizeof(FreeBlockMeta)));
+
+		// init header
+		ArenaHeader* header = impl::construct<ArenaHeader>(m_data);
+		header->config = config;
+		header->head = AvailableBufferOffset;
+
+		// init start up state
+		// the entire buffer is just a big free block
+		blockConstruct_impl(AvailableBufferOffset);
+		blockSetSize(AvailableBufferOffset,
+		             m_size - AvailableBufferOffset - sizeof(Block));
+		blockFree_impl(AvailableBufferOffset);
+	}
+
+	// ---------------- Allocate ----------------
+
+	// seek for a vacancy in the arena for an allocation
+	/// @return block offset; InvalidU32 is not found
+	/// @param size allocation size, exclude block header
+	u32 seek_impl(u32 size) {
+		u32 head = m_head();
+		while (head != tx::InvalidU32) {
+			if (blockSize(head) >= size) return head;
+			head = freeBlockAt(head)->next;
 		}
-		// at the end of all blocks
-		if (curr->end() + size <= m_size) return curr->offset;
 		return tx::InvalidU32;
 	}
-	void blockRemove_impl(Block* target, Block* prev) {
-		prev->next = target->next;
+
+	/// @param offset offset of free block
+	/// @param size target block size, exclude block header
+	/// @return offset of the block allocated
+	u32 freeBlockAlloc_impl(u32 offset, u32 size) {
+		if (blockSize(offset) <= size + sizeof(FreeBlockMeta) + sizeof(Block)) {
+			// edge case of size overflows meta but fits in pure capacity
+			// allocate the entire block and delete the free block
+			freeBlockUnlink_impl(offset);
+			blockSetFree(offset, false);
+			return offset;
+		}
+
+		u32 aggregateAllocSize = size + sizeof(Block);
+		u32 allocOffset = blockEnd(offset) - aggregateAllocSize;
+		blockConstruct_impl(allocOffset);
+
+		blockSetSize(allocOffset, size);
+		blockUpdatePrevSize_impl(allocOffset);
+		blockSetSize(offset, blockSize(offset) - aggregateAllocSize);
+		blockUpdatePrevSize_impl(offset);
+		if (blockSize(offset) <= m_config().EvictionThreshold)
+			freeBlockUnlink_impl(offset);
+		return allocOffset;
 	}
 
 	Block* blockConstruct_impl(u32 offset) {
-		return std::construct_at(reinterpret_cast<Block*>(m_data + offset),
-		                         IndexRange{ offset, 0 }, tx::InvalidU32);
-	}
-	Block* blockConstructFront_impl() {
-		Block* block = blockConstruct_impl(1);
-		block->next = m_head;
-		m_head = 1;
-		return block;
+		return impl::construct<Block>(m_data + offset);
 	}
 
-	Allocation* allocConstruct_impl(u32 blockOffset, u32 size) {
-		Block* block = blockAt(blockOffset);
-		u32 offset = block->end();
-		if (block->size != 0)
-			blockLastAlloc_impl(blockOffset)->next = offset;
-		block->size += size;
-		return std::construct_at(
-		    reinterpret_cast<Allocation*>(m_data + offset),
-		    blockOffset, tx::InvalidU32);
+	// update prev size of the back block of a block
+	void blockUpdatePrevSize_impl(u32 offset) {
+		u32 nextBlockOffset = blockEnd(offset);
+		if (nextBlockOffset < m_size)
+			blockAt(nextBlockOffset)->prevSize = blockSize(offset);
 	}
-	// must be called with at least one allocation
-	Allocation* blockLastAlloc_impl(u32 blockOffset) {
-		Allocation* curr = allocAt(blockOffset + sizeof(Block));
-		while (curr->next != tx::InvalidU32)
-			curr = allocAt(curr->next);
-		return curr;
+
+
+	// ---------------- Free ----------------
+
+	FreeBlockMeta* blockFree_impl(u32 offset) {
+		Block* block = blockAt(offset);
+		block->flag_size |= FreeMask;
+		return impl::construct<FreeBlockMeta>(
+		    m_data + offset + sizeof(Block));
 	}
-	// must be called with at least two allocation
-	Allocation* blockSecondLastAlloc_impl(u32 blockOffset) {
-		Allocation* curr = allocAt(blockOffset + sizeof(Block));
-		while (curr->next != tx::InvalidU32) {
-			Allocation* next = allocAt(curr->next);
-			if (next->next == tx::InvalidU32) return curr;
-			curr = next;
-		}
-		// one allocation or data corruption
-		std::unreachable();
+
+	// append a free block to the chain
+	void freeBlockLink_impl(u32 offset) {
+		freeBlockAt(offset)->next = m_head();
+		if (m_head() != tx::InvalidU32)
+			freeBlockAt(m_head())->prev = offset;
+		m_head() = offset;
+	}
+	// delete a free block from the chain
+	void freeBlockUnlink_impl(u32 offset) {
+		FreeBlockMeta* meta = freeBlockAt(offset);
+		if (meta->prev == tx::InvalidU32)
+			m_head() = meta->next;
+		else
+			freeBlockAt(meta->prev)->next = meta->next;
+		if (meta->next != tx::InvalidU32)
+			freeBlockAt(meta->next)->prev = meta->prev;
+		meta->next = tx::InvalidU32;
+		meta->prev = tx::InvalidU32;
+
+		/**
+		 * Sentinal Invariant: Since prev and next cannot be the same block,
+		 * if a block has next == prev, it is an unlinked block.
+		 */
+	}
+	bool freeBlockLinked_impl(u32 offset) {
+		return (freeBlockAt(offset)->next != freeBlockAt(offset)->prev) ||
+		       (m_head() == offset);
+	}
+
+	// offset must be a unlinked block
+	/// @return offset of the new block; original offset if failed
+	u32 freeBlockAttemptMergeFront_impl(u32 offset) {
+		// guard no front block
+		if (blockAt(offset)->prevSize == tx::InvalidU32) return offset;
+		u32 other = offset - blockAt(offset)->prevSize - sizeof(Block);
+		// guard non-free block
+		if (!blockIsFree(other)) return offset;
+		if (!freeBlockLinked_impl(other))
+			freeBlockLink_impl(other);
+		freeBlockMerge_impl(other, offset);
+		return other;
+	}
+	// offset must be a linked block
+	bool freeBlockAttemptMergeBack_impl(u32 offset) {
+		u32 other = blockEnd(offset);
+		// guard no back block; guard non-free block
+		if (other >= m_size || !blockIsFree(other)) return false;
+		if (freeBlockLinked_impl(other)) freeBlockUnlink_impl(other);
+		freeBlockMerge_impl(offset, other);
+		return true;
+	}
+
+	// block of offseta must be immediately before block offsetb
+	// block offseta must be linked while offsetb is unlinked
+	// both block must be free
+	void freeBlockMerge_impl(u32 offseta, u32 offsetb) {
+		blockSetSize(offseta, blockSize(offseta) + blockSize(offsetb) + sizeof(Block));
+		blockUpdatePrevSize_impl(offseta);
 	}
 };
 
