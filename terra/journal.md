@@ -717,17 +717,85 @@ In this Graphics Refactor, the graphical manifest of the Engine demo, as well as
   - Remove redundent copies
     - Significantly reduce rendering overhead
 
+## 2026-11-28 12:29:44:<br>Category: Research Report<br>Topic: Physics Solver Investigation
+### Removal of relative velocity threshold 
+```
+// if (nRelVel >= -0.0001f) return;
+```
+Reduced visible jittering, however it is only external surpression, upon closer inspection smaller jittering are still present.
 
+### Semi-implicit Euler & Jacobi
+In a desperate attempt, I thought the reason of the feedback loop was sequencial update, and the later corrections are based on the new positions of the previously corrected particles. If that was the case, the solution would be creating a record of all corrections and apply them all at once after all the correcting calculation by taking the average of all the corrections to be applied. And that's exactly what Jacobi does.
+And after refactoring, the test result on three-body test (3 particles stack in a row, which is the smallest unit test for the feedback loop) was extremely exciting: The particles eventually settled after a respectable period of bouncing. The point to be emphasize here is that the particles all eventually came to static, in which is exactly the behavior of a perfect elastic colliding environment.
+However, heart breakingly, when moving on to field test (the actual simulation the engine performs: randomized particles, all being attracted to the center) with 100 objects, the solver appeared to be flawed. It was either the cluster never settles, or start fusing and compressing.
 
+### Penetration Evaluation
+Trying to evaluate the effectiveness of solvers, I found that penetration (the overlap of particles in a collision) to be an effective metric of evaluating it.
+The evaluator records 3 fields: collision count, maximum penetration and average penetration.
+In the end, average penetration appeared to be the most significant metric of evaluation. Though not confirmed with proof.
 
+### Gravity Scaling
+My teacher was teaching the $S(t) = S_0 + V_0t + \frac{1}{2} at^2$ thing to me, and in a sudden I realized my verlet solver was missing that. so I immediately checked out the previous commit where I have verlet and modified the integration. 
 
-// report: The Simple Pipeline
+**before**: `m_data.pos[i] += vel + m_data.acc[i] * sq(dt);`
+**after**:  `m_data.pos[i] += vel + m_data.acc[i] * sq(dt) * 0.5;`
+
+After running a few tests, sure enough the solver become stabler. I thought I've found the truth, my teacher saved my solver. but then when I do a test with even smaller objects, it still explodes.
+After which, I am suddenly strucked by inspiration again: multiplying it by 0.5f mitigated the problem, what about a smaller value? so I tried 0.1f, and sure enough, it mitigated again.
+And that's when I realized the ultimate truth: it was never the solver's fault for being not powerful enough to separate the objects. the solver doesn't introduce energy, gravity does. my gravity accumulation was purely based on one Gravity constant, but I neglected to realize that gravity should scale with mass, thus object radius as well!!
+now looking back, the * 0.5f, * 0.1f I added on the integration is merely just a scalar on the gravity constant to manually scale it down. all I have to do is to find the perfect gravity constant for one radius, and then derive the gravitational force by scaling that with the current radius.
+
+### Euler vs Verlet
+In the condition of enormous simulations where the floating point precision capacity of `vec2` (`f32`) is not enough anymore, and `dvec2` (`f64`) is required, Euler integration is proven better the Verlet.
+The reason is obvious: only the positions need to be in double precision, and with Verlet, 2 `dvec2` are required: pos and prevPos. But with Euler, only pos need to be `dvec2`, and velocity can simply be vec2, since velocity never need that level of precision anyways.
+
+## 2026-11-28 12:31:43:<br>Category: Development Report<br>Topic: Solver Refactor
+The goal of this solver refactor was to increase solver stability and reduce substep count.
+On that metric, the result was almost perfect: Minimum substep has droped to the absolute lowest: 1 substep, and the solver handles massive scale simulation with no catastrophic extremes.
+*"Extreme" terminology here is defined as: The irregular behavior when particles are compressed under high pressure.*
+However, the solver was still not perfect. There are still instabilities, also known as jittering present at the center. But without deliberate observation, the inperfection is almost unnoticable.
+*After much experiment and contemplating, I genuinelly believe that under the constraints of 1 substep, 1 iteration, parallelizable, massive scale, a perfect solver with no instability and no extreme does not exist.*
+
+And now, because the substep amount is reduced to 1 from the original 4, that means every update there are 4 times less computation required to perform, which means we can simulate 4 times more objects then before.
+Behold, the new profile record:
+Substep 1:
+- 240000 objects
+- 160 average fps
+
+## 2026-11-30 22:27:56:<br>Category: Development Documentation<br>Topic: Grid System Refactor Overview
+As the scale of the simulation has hit a point, a flaw of the original grid system design has slowly emerged.
+As the quantity of the objects increses, to encompass them in the $[-1.0, 1.0)$ space, the radius of the objects need to decrease, thereby increasing the size of the grid system footprint, unfortunately drastically.
+To put a number onto it, when the radius is $0.00006$, the grid side length - how much grid cells are on a side of the grid system - becomes a staggering number of $16384$. Which means there will be $268,435,456$ grid cell. For the index array alone this is going to take up $268,435,456 * 4 = 1073741824 B = 1073741 KB = 1073 MB$, a whole whopping Gigabyte! Let alone all the buffers required during construction of the grid system, and the potential destination array proposed by $[P09]$.
+Therefore, a refactor of the grid system must be applied before the project can be truly scaled up.
+
+### The Derivition New Design
+Surprisingly, the new design actually don't require a full refactor. Instead, it is rather an expansion upon the original system.
+The problem with the old design - flat index array - is that each grid are allocated indiscriminately, resulting in massive quantity of empty grids occuping space, hence the aforementioned footprint bloat.
+The solution must be dynamic. There are no stable prediction of where the majority of the particles will be, provided that the engine must be generic, therefore any potential cases must be accounted for.
+The solution cannot be per-grid specific. Since the entropy required to describe the grid distribution will, by definition, surpass the footprint it may save.
+On that note, the solution becomes quite obvious: A chunk based system that dynamically allocate index array for non-empty chunks.
+And given the current architecture, that solution actually fits it perfectly: The grid system is being rebuilt every update anyways, making the offset dynamic simply means another index array, but this time scaled down.
+
+### The New Design
+Instead of a flat index array, the entire grid system of side length $N_{total}$ is split into chunks of $N_{chunk}$ grid cells, each individually process the objects within it's range and allocate the index array if required.
+The original 2 stage Radis Sort algorithm is still retained directly as the algorithm for constructing *the master grid - the grid of chunks*.
+After which, each chunks are individually processed single threaded, each perform a brute force sort that produces the final chunk index array.
+*This design is offically known as **\[P08\] 2-level Recursive Grid***.
+
+### \[P09\] Destination Array
+Along with P08 which directed the general orientation of the refactor, another proposal was adopted: \[P09\] Destination Array.
+Instead of accepting a sorter callback function that individually manipulate the data, output the corresponding previous index of an object in the position array in *the destination buffer*, and perform the sorting operation in batch, for each individual buffer.
+This approach offers respectable overhead reduction caused by cache misses during the sorting, and redundent write in the new design.
+
+## 2026-11-30 22:29:41:<br>Category: Development Report<br>Topic: Infrastructure: Dynamic Memory Managing
+A realization during the development of the grid system refactor was that the buffers used in the master grid construction can be reused in chunk construction.
+That is indeed a exciting news, but that also means now a dynamic allocation system was now required.
+Therefore has commenced the development of Infrastructure: Dynamic Memory Managing.
+This infrastructure includes the DynamicArenaOverlay and the SpillBuffer.
+Currently, the DyanmicArenaOverlay is not yet finished implementation, however had it's core logic complete. While the SpillBuffer is fully implemented.
 
 
 TXParticleDynamics TODO:
-- Graphics - camera, window resize, renderer refactor
 - Lua Test Suite - precision, object control
   - Investigate energy accumulation casued by substep decrement
-- Per-Object Gravity 
-- camera: middle mouse button hold drag
 - lua: params of camera
