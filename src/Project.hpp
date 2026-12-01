@@ -1309,8 +1309,8 @@ private:
  *   directly. Effectively sorting the position buffer.
  * - [P06] polar coordinate grid system - a circle range
  * - [P07] cell-local position to increase floating point accuracy
- * - [P08] 2-level recursive grid for bigger coverage while mitigating cache explosion
- * - [P09] Replace immediate sorter callback with a source index array and
+ * - [P08] (adopted) 2-level recursive grid for bigger coverage while mitigating cache explosion
+ * - [P09] (adopted) Replace immediate sorter callback with a source index array and
  *         expose it directly to allow per buffer copy
  * - [P10] Reuse buffers from master grid in chunk grid
  */

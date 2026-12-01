@@ -2,15 +2,15 @@
 **The Particle Physics Engine that reaches the limit of CPU computation.**
 
 # Performance Profile
-**Substep 4:**
-- 64000 objects
+**Substep 1:**
+- 240000 objects
 - 160 average fps
 
 ## Why am I not getting the promised performance?
 ### 1. Hardware differece
 The test machine specs:
 **Host**: 83LY Legion Y7000 IRX10 
-**Kernel**: 7.2.7-arch1-1
+**Kernel**: 7.3.5-arch1-1
 **CPU**: 13th Gen Intel i7-13650HX (20) @ 4.700GHz 
 **GPU**: NVIDIA GeForce RTX 5060 Max-Q / Mobile 
 **RAM**: 23744MiB
@@ -40,7 +40,9 @@ done
 ```
 
 # Screenshot
-![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/main/docs/readme-assets/graphics-1.png)
+![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/main/docs/readme-assets/physics-investigation-1.png)
+![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/main/docs/readme-assets/physics-investigation-2.png)
+![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/main/docs/readme-assets/physics-investigation-3.png)
 ![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/main/docs/readme-assets/graphics-2.png)
 ![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/main/docs/readme-assets/gs-demo-1.png)
 ![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/main/docs/readme-assets/gs-demo-2.png)
@@ -107,3 +109,5 @@ There are known issues for the graphics pipeline to render properly on the AMD G
 In the demo program, user can utilize the following keys to navigate the space simulated by the engine:
 - **Moving the camera:** WASD / Mouse Middle / Left Button Drag
 - **Zoom (in/out):** Mouse Middle Button
+- **Pause:** Space Key
+- **Speed up / Slow down:** Right / Left Arrow Key

@@ -762,12 +762,40 @@ Substep 1:
 - 240000 objects
 - 160 average fps
 
+## 2026-11-30 22:27:56:<br>Category: Development Documentation<br>Topic: Grid System Refactor Overview
+As the scale of the simulation has hit a point, a flaw of the original grid system design has slowly emerged.
+As the quantity of the objects increses, to encompass them in the $[-1.0, 1.0)$ space, the radius of the objects need to decrease, thereby increasing the size of the grid system footprint, unfortunately drastically.
+To put a number onto it, when the radius is $0.00006$, the grid side length - how much grid cells are on a side of the grid system - becomes a staggering number of $16384$. Which means there will be $268,435,456$ grid cell. For the index array alone this is going to take up $268,435,456 * 4 = 1073741824 B = 1073741 KB = 1073 MB$, a whole whopping Gigabyte! Let alone all the buffers required during construction of the grid system, and the potential destination array proposed by $[P09]$.
+Therefore, a refactor of the grid system must be applied before the project can be truly scaled up.
+
+### The Derivition New Design
+Surprisingly, the new design actually don't require a full refactor. Instead, it is rather an expansion upon the original system.
+The problem with the old design - flat index array - is that each grid are allocated indiscriminately, resulting in massive quantity of empty grids occuping space, hence the aforementioned footprint bloat.
+The solution must be dynamic. There are no stable prediction of where the majority of the particles will be, provided that the engine must be generic, therefore any potential cases must be accounted for.
+The solution cannot be per-grid specific. Since the entropy required to describe the grid distribution will, by definition, surpass the footprint it may save.
+On that note, the solution becomes quite obvious: A chunk based system that dynamically allocate index array for non-empty chunks.
+And given the current architecture, that solution actually fits it perfectly: The grid system is being rebuilt every update anyways, making the offset dynamic simply means another index array, but this time scaled down.
+
+### The New Design
+Instead of a flat index array, the entire grid system of side length $N_{total}$ is split into chunks of $N_{chunk}$ grid cells, each individually process the objects within it's range and allocate the index array if required.
+The original 2 stage Radis Sort algorithm is still retained directly as the algorithm for constructing *the master grid - the grid of chunks*.
+After which, each chunks are individually processed single threaded, each perform a brute force sort that produces the final chunk index array.
+*This design is offically known as **\[P08\] 2-level Recursive Grid***.
+
+### \[P09\] Destination Array
+Along with P08 which directed the general orientation of the refactor, another proposal was adopted: \[P09\] Destination Array.
+Instead of accepting a sorter callback function that individually manipulate the data, output the corresponding previous index of an object in the position array in *the destination buffer*, and perform the sorting operation in batch, for each individual buffer.
+This approach offers respectable overhead reduction caused by cache misses during the sorting, and redundent write in the new design.
+
+## 2026-11-30 22:29:41:<br>Category: Development Report<br>Topic: Infrastructure: Dynamic Memory Managing
+A realization during the development of the grid system refactor was that the buffers used in the master grid construction can be reused in chunk construction.
+That is indeed a exciting news, but that also means now a dynamic allocation system was now required.
+Therefore has commenced the development of Infrastructure: Dynamic Memory Managing.
+This infrastructure includes the DynamicArenaOverlay and the SpillBuffer.
+Currently, the DyanmicArenaOverlay is not yet finished implementation, however had it's core logic complete. While the SpillBuffer is fully implemented.
 
 
 TXParticleDynamics TODO:
-- Graphics - camera, window resize, renderer refactor
 - Lua Test Suite - precision, object control
   - Investigate energy accumulation casued by substep decrement
-- Per-Object Gravity 
-- camera: middle mouse button hold drag
 - lua: params of camera
