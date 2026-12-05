@@ -15,9 +15,9 @@
 #include <GLFW/glfw3.h>
 #include <atomic>
 #include <concepts>
-#include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -626,7 +626,22 @@ public:
 public:
 	// ================ Public Interface ================
 
-	u8* allocate(u32 size, u32 align) {
+	[[nodiscard]] u8* allocate(u32 size, u32 align = alignof(u32)) {
+		impl::assert_impl(
+		    [this, size] { return size <= availableSize(); },
+		    [this, size] {
+			    return std::format(
+			        "Bad allocation. Size overflows buffer capacity. "
+			        "size = {}; capacity = {}",
+			        size, availableSize());
+		    });
+		impl::assert_impl(
+		    [align] { return tx::isPowTwo(align); },
+		    [align] {
+			    return std::format(
+			        "Bad allocation. Alignment is not power of 2. align = {}",
+			        align);
+		    });
 		if (size == 0 || size > SizeMask) return nullptr;
 		u32 allocSize = std::max(
 		    tx::nextAlign(size, sizeof(u32)),
@@ -643,6 +658,19 @@ public:
 	void free(u8* ptr) {
 		if (!ptr) return;
 		u32 offset = static_cast<u32>(ptr - m_data) - sizeof(Block);
+		impl::assert_impl(
+		    [this, offset] { return offset < m_size() - sizeof(Block); },
+		    [this, offset] {
+			    return std::format(
+			        "Bad free. Pointer out of range. ptr (offset) = {}; size = {}",
+			        offset, m_size() - sizeof(Block));
+		    });
+		impl::assert_impl(
+		    [offset] { return offset % sizeof(u32) == 0; },
+		    [offset] { return std::format(
+			               "Bad free. Pointer not aligned. offset = {}", offset); });
+		impl::assert_impl([this, offset] { return !blockIsFree(offset); },
+		                  [] { return "Bad free. Double free"; });
 		blockFree_impl(offset);
 
 		// merge
@@ -658,6 +686,14 @@ public:
 
 public:
 	// ================ Allocator ================
+
+	template <class T>
+	class Allocator;
+
+	template <class T>
+	Allocator<T> allocator();
+
+	bool operator==(DynamicArenaOverlay other) { return other.m_data == this->m_data; }
 
 private:
 	// ================ Structures ================
@@ -712,6 +748,8 @@ private:
 private:
 	// ================ Data ================
 
+	// m_data can be always assumed to be valid, since it is guarded at
+	// construction and nothing changes it during runtime
 	u8* m_data;
 
 	// arena header
@@ -756,6 +794,12 @@ private:
 	u32 payloadBegin(u32 offset) const { return offset + sizeof(Block); }
 	u32 payloadEnd(u32 offset) const { return offset + sizeof(Block) + blockSize(offset); }
 
+	// ---------------- Arena Interpreter ----------------
+
+	u32 availableSize() const {
+		return m_size() - AvailableBufferOffset - sizeof(Block);
+	}
+
 private:
 	// ================ Logic Implementation ================
 	/**
@@ -793,8 +837,7 @@ private:
 		// init start up state
 		// the entire buffer is just a big free block
 		blockConstruct_impl(AvailableBufferOffset);
-		blockSetSize(AvailableBufferOffset,
-		             size - AvailableBufferOffset - sizeof(Block));
+		blockSetSize(AvailableBufferOffset, availableSize());
 		blockAt(AvailableBufferOffset)->prevSize = 0;
 		blockFree_impl(AvailableBufferOffset);
 	}
@@ -954,6 +997,52 @@ private:
 		blockUpdatePrevSize_impl(offseta);
 	}
 };
+
+template <class T>
+class DynamicArenaOverlay::Allocator {
+public:
+	// ================ Lifetime ================
+
+	Allocator(DynamicArenaOverlay arena) : m_arena(arena) {}
+
+	Allocator(const Allocator& other) = default;
+	Allocator& operator=(const Allocator& other) = default;
+	Allocator(Allocator&& other) = default;
+	Allocator& operator=(Allocator&& other) = default;
+
+	template <typename U>
+	friend class Allocator;
+	template <class U>
+	Allocator(Allocator<U> other) : m_arena(other.m_arena) {}
+
+public:
+	// ================ Allocator Public Interface ================
+
+	using value_type = T;
+
+	[[nodiscard]] T* allocate(size_t n) {
+		u8* ptr = m_arena.allocate(n * sizeof(T), alignof(T));
+		if (!ptr) throw std::bad_alloc();
+		return reinterpret_cast<T*>(ptr);
+	}
+
+	void deallocate(T* ptr, size_t) {
+		m_arena.free(reinterpret_cast<u8*>(ptr));
+	}
+
+	template <class U>
+	bool operator==(Allocator<U> other) const { return other.m_arena == this->m_arena; }
+
+private:
+	// storing arena object instead of arena ptr because by design all state of
+	// the arena are in the buffer, the object is only a ptr to the buffer
+	DynamicArenaOverlay m_arena;
+};
+
+template <class T>
+DynamicArenaOverlay::Allocator<T> DynamicArenaOverlay::allocator() {
+	return Allocator<T>(*this);
+}
 
 // ################ Camera System ################
 
