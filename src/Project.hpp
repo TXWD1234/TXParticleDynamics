@@ -586,16 +586,15 @@ private:
 
 		template <class T>
 		tx::PackedPartedView<T> view(T* ptr) {
-			return tx::PackedPartedView<T>(
-			    ptr, indexArray.data(), indexArray.size());
+			return {};
 		}
 		tx::PackedPartedMetaView metaView() {
-			return tx::PackedPartedMetaView(indexArray.data(), indexArray.size());
+			return {};
 		}
 		std::span<u32> index() {
-			return std::span<u32>(indexArray.begin(), indexArray.end());
+			return {};
 		}
-		u32 objectCount() { return indexArray.back(); }
+		u32 objectCount() { return {}; }
 
 
 		u32 aggregateSideCellCount() const { return m_context.AggregateSideCellCount; }
@@ -1022,16 +1021,36 @@ private:
 
 		// manager of all chunks
 		class ChunkGrid_impl {
+			/**
+			 * --- Chunk Processing ---
+			 * In the process of chunk construction, all chunks are evenly
+			 * distributed across all threads. Each thread process each chunk
+			 * sequencially. Each thread owns and operates on it's own context,
+			 * including all intermediate buffer and variables.
+			 * In the system described above, a thread is called a processor.
+			 */
+
+			/**
+			 * --- Memory Management ---
+			 * All memory usage for intermediate buffer during chunk processing,
+			 * which excludes result buffers, are reusing the intermediate
+			 * buffers from MasterGrid Construction.
+			 * As mentioned above, each processor owns it's own context. Each
+			 * context is individually cache line aligned, and each processor
+			 * strictly operates within it's own context.
+			 * Since 
+			 */
+
 		public:
 			void update() {}
 
 
 
-		private:
+		public:
 			// mapping the offset of each chunk in chunk index array
 			std::vector<u32> chunkOffsetArray;
 			// the array of all index arrays of all chunks (arena)
-			std::vector<u32> chunkIndexArray;
+			std::vector<u16> chunkIndexArray;
 		} m_chunk;
 
 
