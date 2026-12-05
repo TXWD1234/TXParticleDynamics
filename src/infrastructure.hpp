@@ -16,6 +16,7 @@
 #include <atomic>
 #include <concepts>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -565,24 +566,35 @@ private:
 // are less than or equal expectedSize, while occasionally demand may spike
 // Warning: do not use this if spike case happens often.
 template <class T, tx::allocator Allocator = std::allocator<T>>
-class SpillBuffer {
+class SpillBufferOverlay {
 
 public:
-	SpillBuffer(u32 expectedSize, const Allocator& alloc = Allocator{})
-	    : m_cache(expectedSize, alloc) {}
+	SpillBufferOverlay(std::span<T> defaultBuffer, const Allocator& alloc = Allocator{})
+	    : m_defaultBuffer(defaultBuffer), m_alloc(alloc) {}
 
-	template <std::invocable<T*> Func>
-	void request(u32 size, Func&& f) {
-		if (m_cache.size >= size) [[likely]]
-			f(m_cache.data);
-		else {
-			tx::BasicStorage<T, Allocator> tempStorage(size, m_cache.allocator);
-			f(tempStorage.data);
+	std::span<T> request(u32 size) {
+		if (m_defaultBuffer.size() >= size) [[likely]] {
+			if (m_alternativeBuffer) m_alternativeBuffer.reset();
+			return m_defaultBuffer.subspan(0, size);
+		} else if (m_alternativeBuffer && m_alternativeBuffer->size >= size) {
+			return *m_alternativeBuffer;
+		} else {
+			if (m_alternativeBuffer) m_alternativeBuffer.reset();
+			m_alternativeBuffer.emplace(size, m_alloc);
+			return *m_alternativeBuffer;
 		}
 	}
 
+	std::span<T> use() {
+		return m_alternativeBuffer ?
+		           *m_alternativeBuffer :
+		           m_defaultBuffer;
+	}
+
 private:
-	tx::BasicStorage<T, Allocator> m_cache;
+	std::span<T> m_defaultBuffer;
+	std::optional<tx::BasicStorage<T, Allocator>> m_alternativeBuffer;
+	[[no_unique_address]] Allocator m_alloc;
 };
 
 struct DynamicArenaOverlayConfig {
@@ -646,7 +658,6 @@ public:
 
 public:
 	// ================ Allocator ================
-
 
 private:
 	// ================ Structures ================
