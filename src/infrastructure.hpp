@@ -257,9 +257,7 @@ public:
 	        Func...>
 	void assign(std::convertible_to<Argument> auto... arg)
 	    requires(sizeof...(arg) == sizeof...(Func))
-	{
-		(m_queue.push(Task{ Func{}, std::move(arg) }), ...);
-	}
+	{ (m_queue.push(Task{ Func{}, std::move(arg) }), ...); }
 
 private:
 	// ================ Members ================
@@ -327,8 +325,7 @@ public:
 	    requires(sizeof...(arg) == sizeof...(Func))
 	{
 		(m_threads[m_index].template assign<Func>(std::move(arg)), ...);
-		if (++m_index == m_threads.size())
-			m_index = 0;
+		if (++m_index == m_threads.size()) m_index = 0;
 	}
 
 	void reset() { m_index = 0; }
@@ -569,8 +566,13 @@ template <class T, tx::allocator Allocator = std::allocator<T>>
 class SpillBufferOverlay {
 
 public:
-	SpillBufferOverlay(std::span<T> defaultBuffer, const Allocator& alloc = Allocator{})
+	SpillBufferOverlay(std::span<T> defaultBuffer,
+	                   const Allocator& alloc = Allocator{})
 	    : m_defaultBuffer(defaultBuffer), m_alloc(alloc) {}
+	SpillBufferOverlay(T* defaultBufferPtr, u32 defaultBufferSize,
+	                   const Allocator& alloc = Allocator{})
+	    : SpillBufferOverlay(
+	          std::span(defaultBufferPtr, defaultBufferSize), alloc) {}
 
 	std::span<T> request(u32 size) {
 		if (m_defaultBuffer.size() >= size) [[likely]] {
@@ -693,7 +695,9 @@ public:
 	template <class T>
 	Allocator<T> allocator();
 
-	bool operator==(DynamicArenaOverlay other) { return other.m_data == this->m_data; }
+	bool operator==(const DynamicArenaOverlay& other) {
+		return other.m_data == this->m_data;
+	}
 
 private:
 	// ================ Structures ================
@@ -1031,7 +1035,7 @@ public:
 	}
 
 	template <class U>
-	bool operator==(Allocator<U> other) const { return other.m_arena == this->m_arena; }
+	bool operator==(const Allocator<U>& other) const { return other.m_arena == this->m_arena; }
 
 private:
 	// storing arena object instead of arena ptr because by design all state of

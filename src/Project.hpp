@@ -13,6 +13,7 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -135,7 +136,7 @@ private:
 private:
 	// ################ Concurrency ################
 
-	struct TaskGSConstructSourceGridPos {
+	struct TaskGSMasterConstructSourceGridPos {
 		struct Argument {
 			const vec2* src;
 			u32* dest;
@@ -176,7 +177,7 @@ private:
 		 */
 	};
 
-	struct TaskGSConstructSourceCompose {
+	struct TaskGSMasterConstructSourceCompose {
 		struct Argument {
 			u32* destGridPos;
 			u32* destObjectID;
@@ -201,7 +202,7 @@ private:
 		}
 	};
 
-	struct TaskGSConstructPrimarySortBucketIndex {
+	struct TaskGSMasterConstructPrimarySortBucketIndex {
 		struct Argument {
 			u32 RadixDigit;
 			u32 RadixBucketCount;
@@ -228,7 +229,7 @@ private:
 		}
 	};
 
-	struct TaskGSConstructPrimarySortSort {
+	struct TaskGSMasterConstructPrimarySortSort {
 		struct Argument {
 			u32 RadixDigit;
 			u32* indexArray; // BucketIndex
@@ -252,7 +253,7 @@ private:
 		}
 	};
 
-	struct TaskGSConstructSecondarySortBucketElementCount {
+	struct TaskGSMasterConstructSecondarySortBucketElementCount {
 		struct Argument {
 			u32 RadixDigit;
 			u32 RadixBucketCount;
@@ -293,7 +294,7 @@ private:
 		}
 	};
 
-	struct TaskGSConstructSecondarySortBucketIndexSum {
+	struct TaskGSMasterConstructSecondarySortBucketIndexSum {
 		struct Argument {
 			u32 ThreadCount;
 			u32 RadixBucketCount;
@@ -314,7 +315,7 @@ private:
 		}
 	};
 
-	struct TaskGSConstructSecondarySortBucketIndexPSA {
+	struct TaskGSMasterConstructSecondarySortBucketIndexPSA {
 		struct Argument {
 			u32 ThreadCount;
 			u32 RadixBucketCount;
@@ -336,7 +337,7 @@ private:
 		}
 	};
 
-	struct TaskGSConstructSecondarySortSort {
+	struct TaskGSMasterConstructSecondarySortSort {
 		struct Argument {
 			u32 RadixBucketCount;
 			u32* primaryIndex; // first stride in primarySortBucketIndex
@@ -360,7 +361,7 @@ private:
 		}
 	};
 
-	struct TaskGSConstructSecondarySortIndexArraySum {
+	struct TaskGSMasterConstructSecondarySortIndexArraySum {
 		struct Argument {
 			u32* src;
 			u32 srcSize;
@@ -377,7 +378,7 @@ private:
 		}
 	};
 
-	struct TaskGSConstructSecondarySortIndexArrayPSA {
+	struct TaskGSMasterConstructSecondarySortIndexArrayPSA {
 		struct Argument {
 			u32* src;
 			u32 srcSize;
@@ -395,6 +396,82 @@ private:
 		}
 	};
 
+	struct TaskGSChunkInitConstructCollectValidChunkCount {
+		struct Argument {
+			u32 SmallChunkThreshold;
+
+			u32* src; // index array
+			u32 size;
+			u32* ret; // counter
+		};
+		template <class... Args>
+		void operator()(std::variant<Args...>& varg) {
+			Argument& arg = std::get<Argument>(varg);
+			u32 acc = 0;
+			for (u32 i = 0; i < arg.size; i++) {
+				u32 size = *(arg.src + i + 1) - *(arg.src + i);
+				acc += size > arg.SmallChunkThreshold;
+			}
+			*arg.ret = acc;
+		}
+	};
+
+	struct TaskGSChunkInitConstructCollectValidChunkConstruct {
+		struct Argument {
+			u32 SmallChunkThreshold;
+
+			u32* src; // index array
+			u32 size;
+			u32 offset; // offset of src from index array root
+			u32* dest;
+		};
+		template <class... Args>
+		void operator()(std::variant<Args...>& varg) {
+			Argument& arg = std::get<Argument>(varg);
+			for (u32 i = 0; i < arg.size; i++)
+				if (*(arg.src + i + 1) - *(arg.src + i) >
+				    arg.SmallChunkThreshold)
+					*arg.dest++ = arg.offset + i;
+		}
+	};
+
+	struct TaskGSChunkInitConstructConstructMeta {
+		struct Argument {
+			u32* src; // valid chunk (filtered master index array)
+			u32 size;
+			u32 begin; // offset of allocated range in chunk index array
+			u32 chunkSize; // size of the index array of one chunk
+			u32* dest; // offset array root
+			u32* maxDest; // dest for the max value
+		};
+		template <class... Args>
+		void operator()(std::variant<Args...>& varg) {
+			Argument& arg = std::get<Argument>(varg);
+			u32 max = 0;
+			u32 acc = arg.begin;
+			for (u32 i = 0; i < arg.size; i++) {
+				u32 curr = *(arg.src + i);
+				max = std::max(curr, max);
+				*(arg.dest + curr) = arg.begin + i * arg.chunkSize;
+			}
+			*arg.maxDest = max;
+		}
+	};
+
+	struct TaskGSChunkProcessorWorker {
+		struct Argument {
+			void operator()();
+
+			void* chunkPtr; // chunk grid object
+			u32 contextIndex;
+		};
+		template <class... Args>
+		void operator()(std::variant<Args...>& varg) {
+			Argument& arg = std::get<Argument>(varg);
+			arg();
+		}
+	};
+
 	struct TaskFence {
 		struct Argument {
 			std::atomic<u32>* counter;
@@ -409,16 +486,22 @@ private:
 
 	using TaskList = tx::type_list_t<
 	    TaskFence,
-	    TaskGSConstructSourceGridPos,
-	    TaskGSConstructSourceCompose,
-	    TaskGSConstructPrimarySortBucketIndex,
-	    TaskGSConstructPrimarySortSort,
-	    TaskGSConstructSecondarySortBucketElementCount,
-	    TaskGSConstructSecondarySortBucketIndexSum,
-	    TaskGSConstructSecondarySortBucketIndexPSA,
-	    TaskGSConstructSecondarySortSort,
-	    TaskGSConstructSecondarySortIndexArraySum,
-	    TaskGSConstructSecondarySortIndexArrayPSA>;
+
+	    TaskGSMasterConstructSourceGridPos,
+	    TaskGSMasterConstructSourceCompose,
+	    TaskGSMasterConstructPrimarySortBucketIndex,
+	    TaskGSMasterConstructPrimarySortSort,
+	    TaskGSMasterConstructSecondarySortBucketElementCount,
+	    TaskGSMasterConstructSecondarySortBucketIndexSum,
+	    TaskGSMasterConstructSecondarySortBucketIndexPSA,
+	    TaskGSMasterConstructSecondarySortSort,
+	    TaskGSMasterConstructSecondarySortIndexArraySum,
+	    TaskGSMasterConstructSecondarySortIndexArrayPSA,
+
+	    TaskGSChunkInitConstructCollectValidChunkCount,
+	    TaskGSChunkInitConstructCollectValidChunkConstruct,
+	    TaskGSChunkInitConstructConstructMeta,
+	    TaskGSChunkProcessorWorker>;
 
 	template <class T>
 	using ThreadArgumentExtract_t = typename T::Argument;
@@ -519,6 +602,8 @@ private:
 	// ################ Grid System ################
 
 	class GridSystem_impl {
+		friend TaskGSChunkProcessorWorker::Argument;
+
 	public:
 		// ================ Task Utility ================
 
@@ -779,9 +864,9 @@ private:
 				m_data.sourceGridPosRaw.count = m_source.pos.size();
 				dispatchProcess_impl(
 				    m_source.pos.size(), [this](u32 begin, u32 end) {
-					    threadAssignFenced_impl<TaskGSConstructSourceGridPos>(
+					    threadAssignFenced_impl<TaskGSMasterConstructSourceGridPos>(
 					        m_context->distor, m_context->threadStatusCounter,
-					        TaskGSConstructSourceGridPos::Argument{
+					        TaskGSMasterConstructSourceGridPos::Argument{
 					            m_source.pos.data() + begin,
 					            m_data.sourceGridPosRaw.data + begin, end - begin,
 					            m_context->MasterSideCellCount });
@@ -808,9 +893,9 @@ private:
 			void constructSourceCompose_impl() {
 				dispatchProcess_impl(
 				    m_data.sourceGridPosRaw.count, [this](u32 begin, u32 end, u32 tIndex) {
-					    threadAssignFenced_impl<TaskGSConstructSourceCompose>(
+					    threadAssignFenced_impl<TaskGSMasterConstructSourceCompose>(
 					        m_context->distor, m_context->threadStatusCounter,
-					        TaskGSConstructSourceCompose::Argument{
+					        TaskGSMasterConstructSourceCompose::Argument{
 					            m_data.sourceGridPos.data + m_data.sourcePSABase.data[tIndex],
 					            m_data.sourceObjectID.data + m_data.sourcePSABase.data[tIndex],
 					            m_data.sourceGridPosRaw.data + begin,
@@ -826,9 +911,9 @@ private:
 			void constructPrimarySortBucketIndex_impl() {
 				dispatchProcess_impl(
 				    m_data.sourceGridPos.count, [this](u32 begin, u32 end, u32 tIndex) {
-					    threadAssignFenced_impl<TaskGSConstructPrimarySortBucketIndex>(
+					    threadAssignFenced_impl<TaskGSMasterConstructPrimarySortBucketIndex>(
 					        m_context->distor, m_context->threadStatusCounter,
-					        TaskGSConstructPrimarySortBucketIndex::Argument{
+					        TaskGSMasterConstructPrimarySortBucketIndex::Argument{
 					            m_state.RadixDigit, m_state.RadixBucketCount,
 					            begin, m_data.sourceGridPos.data + begin, end - begin,
 					            m_data.primarySortBucketIndex.data + 1 +
@@ -845,9 +930,9 @@ private:
 			void constructParimarySortSort_impl() {
 				dispatchProcess_impl(
 				    m_data.sourceGridPos.count, [this](u32 begin, u32 end, u32 tIndex) {
-					    threadAssignFenced_impl<TaskGSConstructPrimarySortSort>(
+					    threadAssignFenced_impl<TaskGSMasterConstructPrimarySortSort>(
 					        m_context->distor, m_context->threadStatusCounter,
-					        TaskGSConstructPrimarySortSort::Argument{
+					        TaskGSMasterConstructPrimarySortSort::Argument{
 					            m_state.RadixDigit,
 					            m_data.primarySortBucketIndex.data + 1 +
 					                tIndex * m_state.RadixBucketCount,
@@ -902,9 +987,9 @@ private:
 				    [this] {
 					    u32 begin = 0;
 					    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
-						    threadAssignFenced_impl<TaskGSConstructSecondarySortBucketElementCount>(
+						    threadAssignFenced_impl<TaskGSMasterConstructSecondarySortBucketElementCount>(
 						        m_context->distor, m_context->threadStatusCounter,
-						        TaskGSConstructSecondarySortBucketElementCount::Argument{
+						        TaskGSMasterConstructSecondarySortBucketElementCount::Argument{
 						            m_state.RadixDigit, m_state.RadixBucketCount,
 						            m_data.primarySortBucketIndex.data, begin,
 						            m_data.secondarySortDistribution.data[i],
@@ -928,9 +1013,9 @@ private:
 				    [this] {
 					    u32 begin = 0;
 					    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
-						    threadAssignFenced_impl<TaskGSConstructSecondarySortBucketIndexSum>(
+						    threadAssignFenced_impl<TaskGSMasterConstructSecondarySortBucketIndexSum>(
 						        m_context->distor, m_context->threadStatusCounter,
-						        TaskGSConstructSecondarySortBucketIndexSum::Argument{
+						        TaskGSMasterConstructSecondarySortBucketIndexSum::Argument{
 						            static_cast<u32>(m_context->threads.size()),
 						            m_state.RadixBucketCount,
 						            m_data.secondarySortBucketIndex.data + begin,
@@ -950,9 +1035,9 @@ private:
 				    [this] {
 					    u32 begin = 0;
 					    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
-						    threadAssignFenced_impl<TaskGSConstructSecondarySortBucketIndexPSA>(
+						    threadAssignFenced_impl<TaskGSMasterConstructSecondarySortBucketIndexPSA>(
 						        m_context->distor, m_context->threadStatusCounter,
-						        TaskGSConstructSecondarySortBucketIndexPSA::Argument{
+						        TaskGSMasterConstructSecondarySortBucketIndexPSA::Argument{
 						            static_cast<u32>(m_context->threads.size()),
 						            m_state.RadixBucketCount,
 						            m_data.secondarySortBucketIndex.data + begin,
@@ -968,9 +1053,9 @@ private:
 				    [this] {
 					    u32 begin = 0;
 					    for (u32 i = 0; i < m_data.secondarySortDistribution.size; i++) {
-						    threadAssignFenced_impl<TaskGSConstructSecondarySortSort>(
+						    threadAssignFenced_impl<TaskGSMasterConstructSecondarySortSort>(
 						        m_context->distor, m_context->threadStatusCounter,
-						        TaskGSConstructSecondarySortSort::Argument{
+						        TaskGSMasterConstructSecondarySortSort::Argument{
 						            m_state.RadixBucketCount,
 						            m_data.primarySortBucketIndex.data + begin,
 						            m_data.secondarySortDistribution.data[i],
@@ -990,9 +1075,9 @@ private:
 				    indexArray.size(), tx::CacheLineCapacity<u32>,
 				    [this](u32 begin, u32 end, u32 tIndex) {
 					    threadAssignFenced_impl<
-					        TaskGSConstructSecondarySortIndexArraySum>(
+					        TaskGSMasterConstructSecondarySortIndexArraySum>(
 					        m_context->distor, m_context->threadStatusCounter,
-					        TaskGSConstructSecondarySortIndexArraySum::Argument{
+					        TaskGSMasterConstructSecondarySortIndexArraySum::Argument{
 					            indexArray.data() + begin, end - begin,
 					            m_data.secondarySortIndexArraySum.data + tIndex });
 				    });
@@ -1006,9 +1091,9 @@ private:
 				    indexArray.size(), tx::CacheLineCapacity<u32>,
 				    [this](u32 begin, u32 end, u32 tIndex) {
 					    threadAssignFenced_impl<
-					        TaskGSConstructSecondarySortIndexArrayPSA>(
+					        TaskGSMasterConstructSecondarySortIndexArrayPSA>(
 					        m_context->distor, m_context->threadStatusCounter,
-					        TaskGSConstructSecondarySortIndexArrayPSA::Argument{
+					        TaskGSMasterConstructSecondarySortIndexArrayPSA::Argument{
 					            indexArray.data() + begin, end - begin,
 					            *(m_data.secondarySortIndexArraySum.data + tIndex) });
 				    });
@@ -1021,6 +1106,12 @@ private:
 
 		// manager of all chunks
 		class ChunkGrid_impl {
+			/**
+			 * The 2 tasks of chunk construction are:
+			 * - Construct the index array of chunks
+			 * - Update destArray in master for each respective chunk's grid
+			 */
+
 			/**
 			 * --- Chunk Processing ---
 			 * In the process of chunk construction, all chunks are evenly
@@ -1038,20 +1129,329 @@ private:
 			 * As mentioned above, each processor owns it's own context. Each
 			 * context is individually cache line aligned, and each processor
 			 * strictly operates within it's own context.
-			 * Since 
 			 */
 
+			/**
+			 * --- Empty/Small Chunk Optimization (ESCO) ---
+			 * When a chunk contains no object or objects less then a threshold
+			 * where the memory footprint of an entire chunk index array is a
+			 * bigger price to pay then brute forcing the chunk, the chunk is
+			 * ignored in chunk construction. Such chunk is called a flat chunk.
+			 * For any flat chunk, it's corresponding entry in offsetArray is
+			 * tx::InvalidU32, and it will occupy no space in indexArray.
+			 * During collision detection, a flat chunk is treated as one grid
+			 * cell where every object it contains is checked in brute force.
+			 */
 		public:
-			void update() {}
+			friend TaskGSChunkProcessorWorker::Argument;
 
+		public:
+			ChunkGrid_impl(MasterGrid_impl* master, Context_impl* context)
+			    : m_context(context), m_source(master) { init_impl(); }
 
 
 		public:
+			// ================ Public Interface ================
+
+			void update() { construct_impl(); }
+
+			void assignBuffer(u32* buffer, u32 size) {
+				initAssign_impl(buffer, size);
+			}
+
+		public:
+			// ================ Interface Data ================
+
 			// mapping the offset of each chunk in chunk index array
-			std::vector<u32> chunkOffsetArray;
+			std::vector<u32> offsetArray;
 			// the array of all index arrays of all chunks (arena)
-			std::vector<u16> chunkIndexArray;
+			// all indices are relative to their respective chunk root,
+			// which is found in master's index array.
+			std::vector<u16> indexArray;
+
+		private:
+			// ================ Constants ================
+
+			// estimated maximum object count in one grid cell when no overlap
+			// is present
+			static constexpr u32 CellMaxObjectCount = 8;
+			// the object threshold to determine if a chunk is considered as
+			// small chunk when attempting to apply ESCO
+			static constexpr u32 SmallChunkThreshold = 8;
+
+		private:
+			// ================ Meta Data ================
+
+			Context_impl* m_context = nullptr;
+
+			struct Source_impl {
+				MasterGrid_impl* master;
+				u32 chunkCount, chunkSize, threadCount;
+			} m_source;
+
+		private:
+			// ================ Intermediate Data ================
+
+			struct Data_impl {
+				SBuffer<u32> validPSA; // exclusive begin psa
+				DBuffer<u32> validChunk;
+				// the maximum object count in one chunk of each processor
+				SBuffer<u32> processorMaxObject;
+			} m_data;
+
+		private:
+			// ================ Chunk Construction Data ================
+
+			// per-processor context
+			struct ProcessorContext_impl {
+				struct Data_impl {
+					// persistent members
+					using SpillBuffer = tx::SpillBufferOverlay<
+					    u32, tx::DynamicArenaOverlay::Allocator<u32>>;
+
+					std::optional<SpillBuffer> resultDestBuffer;
+					std::optional<SpillBuffer> sourceGridIndexBuffer;
+
+					// result buffers
+
+					tx::BasicSpan<u32> resultIndex; // memory in indexArray
+					tx::BasicSpan<u32> resultDest; // local stashing hologram
+
+					// intermediate buffers
+
+					tx::BasicSpan<u32> sourceGridIndex; // cached grid index
+				} data;
+
+				struct State_impl {
+					u16* indexBufferHead = nullptr;
+					u32* chunkSrc = nullptr;
+					u32 chunkCount = 0;
+				} state;
+			};
+			std::vector<ProcessorContext_impl> m_processorContextArray;
+
+		private:
+			// ================ Helpers ================
+
+			// ---------------- Concurrency ----------------
+
+			template <class Func>
+			void dispatchProcess_impl(u32 size, Func&& f) {
+				threadDispatchProcess_impl(
+				    size, m_context->threadStatusCounter,
+				    m_context->threads.size(), std::forward<Func>(f));
+			}
+			template <class Func>
+			void dispatchProcessAligned_impl(u32 size, u32 align, Func&& f) {
+				threadDispatchProcessAligned_impl(
+				    size, m_context->threadStatusCounter,
+				    m_context->threads.size(), align, std::forward<Func>(f));
+			}
+
+			template <class Func>
+			void runFencedProcess_impl(Func&& f) {
+				threadRunFencedProcess_impl(
+				    m_context->threadStatusCounter, m_context->threads.size(),
+				    std::forward<Func>(f));
+			}
+
+
+			// ---------------- Chunk Interpreter ----------------
+
+			u32 chunkBegin(u32 chunkIndex) { return m_source.master->indexArray[chunkIndex]; }
+			u32 chunkEnd(u32 chunkIndex) { return m_source.master->indexArray[chunkIndex + 1]; }
+			// object count
+			u32 chunkSize(u32 chunkIndex) { return chunkEnd(chunkIndex) - chunkBegin(chunkIndex); }
+
+		private:
+			// ================ Initialization ================
+			/**
+			 * Initialization is the context construction before actual sorting
+			 * logic. Some are executed once at init time and some are executed
+			 * every construct.
+			 * All initialization are initializing buffers.
+			 */
+
+			// ---------------- Init ----------------
+
+			// global, on init
+			void init_impl() {
+				m_source.chunkCount = sq(m_context->MasterSideCellCount);
+				m_source.chunkSize = sq(m_context->ChunkSideCellCount);
+				m_source.threadCount = m_context->threads.size(); // thread n
+
+				// init primary buffers
+
+				offsetArray.resize(m_source.chunkCount);
+				std::fill(offsetArray.begin(), offsetArray.end(), tx::InvalidU32);
+				indexArray.resize(m_source.chunkCount * m_source.chunkSize);
+				m_processorContextArray.resize(m_source.threadCount);
+
+				// init intermediate buffers
+
+				m_data.validPSA = SBuffer<u32>(m_source.threadCount);
+				m_data.validChunk = DBuffer<u32>(m_source.chunkCount);
+				m_data.processorMaxObject = SBuffer<u32>(m_source.threadCount);
+			}
+
+			// ---------------- Buffer Assignment ----------------
+
+			// global, per buffer assignment
+			void initAssign_impl(u32* buffer, u32 size) {
+				u32 chunkObjectCount = CellMaxObjectCount * sq(m_context->ChunkSideCellCount);
+				// calculating the footprint of one processor context
+				// must be constructed if adding a buffer to the processor context
+				u32 contextSize = chunkObjectCount * 2;
+				u32 contextFootprint = tx::nextAlign(contextSize, tx::CacheLineSize);
+
+				// align buffer to cache line
+				u32* bufferAligned = tx::nextAlign(buffer, tx::CacheLineSize);
+				size -= static_cast<u32>(bufferAligned - buffer);
+				buffer = bufferAligned;
+
+				u32 contextAggregateFootprint =
+				    contextFootprint * m_context->threads.size();
+				DynamicArenaOverlay arena(buffer + contextAggregateFootprint,
+				                          size - contextAggregateFootprint);
+				for (u32 i = 0; i < m_context->threads.size(); i++) {
+					initAssignProcessor_impl(
+					    m_processorContextArray[i],
+					    tx::consumeBuffer(buffer, contextFootprint), arena);
+				}
+			}
+			// per processor, per buffer assignment
+			void initAssignProcessor_impl(
+			    ProcessorContext_impl& context, u32* buffer, DynamicArenaOverlay arena) {
+				u32 chunkObjectCount = CellMaxObjectCount * sq(m_context->ChunkSideCellCount);
+
+				context.data.resultDestBuffer.emplace(
+				    tx::consumeBuffer(buffer, chunkObjectCount),
+				    chunkObjectCount, arena.allocator<u32>());
+				context.data.sourceGridIndexBuffer.emplace(
+				    tx::consumeBuffer(buffer, chunkObjectCount),
+				    chunkObjectCount, arena.allocator<u32>());
+
+				// skiping resultIndex since it is dynamically allocated every
+				// construct
+				// skiping spill buffer mapped since they are dynamically
+				// assigned by spill buffer's request
+			}
+
+			// ---------------- Construct ----------------
+
+			// global, per construct
+			void initConstruct_impl() {
+				initConstructCollectValidChunk_impl();
+				initConstructConstructMeta_impl();
+				initConstructProcessors_impl();
+			}
+
+			void initConstructCollectValidChunk_impl() {
+				// first pass: counting
+				dispatchProcess_impl(
+				    m_source.chunkCount, [this](u32 begin, u32 end, u32 i) {
+					    threadAssignFenced_impl<TaskGSChunkInitConstructCollectValidChunkCount>(
+					        m_context->distor, m_context->threadStatusCounter,
+					        TaskGSChunkInitConstructCollectValidChunkCount::Argument{
+					            SmallChunkThreshold,
+					            m_source.master->indexArray.data() + begin,
+					            end - begin, m_data.validPSA.data + i });
+				    });
+				// psa
+				u32 acc = 0;
+				for (u32 i = 0; i < m_data.validPSA.size; i++) {
+					u32 old = acc;
+					acc += m_data.validPSA.data[i];
+					m_data.validPSA.data[i] = old;
+				}
+				m_data.validChunk.count = acc;
+				// second pass: constructing
+				dispatchProcess_impl(
+				    m_source.chunkCount, [this](u32 begin, u32 end, u32 i) {
+					    threadAssignFenced_impl<TaskGSChunkInitConstructCollectValidChunkConstruct>(
+					        m_context->distor, m_context->threadStatusCounter,
+					        TaskGSChunkInitConstructCollectValidChunkConstruct::Argument{
+					            SmallChunkThreshold,
+					            m_source.master->indexArray.data() + begin,
+					            end - begin, begin,
+					            m_data.validChunk.data + m_data.validPSA.data[i] });
+				    });
+			}
+
+			void initConstructConstructMeta_impl() {
+				// construct offset array and collect meta data:
+				// - processorMaxObject
+				// distributed in processor distribution
+				dispatchProcess_impl(
+				    m_data.validChunk.count, [this](u32 begin, u32 end, u32 i) {
+					    threadAssignFenced_impl<TaskGSChunkInitConstructConstructMeta>(
+					        m_context->distor, m_context->threadStatusCounter,
+					        TaskGSChunkInitConstructConstructMeta::Argument{
+					            m_data.validChunk.data + begin, end - begin,
+					            begin * m_source.chunkSize, m_source.chunkSize,
+					            offsetArray.data(), m_data.processorMaxObject.data + i });
+					    ProcessorContext_impl& context = m_processorContextArray[i];
+					    context.state.chunkSrc = m_data.validChunk.data + begin;
+					    context.state.chunkCount = end - begin;
+				    });
+			}
+
+			void initConstructProcessors_impl() {
+				u32 acc = 0;
+				for (u32 i = 0; i < m_source.threadCount; i++)
+					initConstructProcessor_impl(i, acc);
+			}
+			void initConstructProcessor_impl(u32 contextIndex, u32& indexBufferHead) {
+				ProcessorContext_impl& context = m_processorContextArray[contextIndex];
+				u32 maxObject = m_data.processorMaxObject.data[contextIndex]; // max object count
+				context.data.resultDest = context.data.resultDestBuffer->request(maxObject);
+				context.data.sourceGridIndex = context.data.sourceGridIndexBuffer->request(maxObject);
+				context.state.indexBufferHead = indexArray.data() + indexBufferHead;
+				indexBufferHead += context.state.chunkCount * m_source.chunkSize;
+			}
+
+		private:
+			// ================ Aggregate Construction ================
+
+			void construct_impl() {
+				initConstruct_impl();
+				constructChunkProcess_impl();
+			}
+
+		private:
+			// ================ Chunk Processing ================
+			// the processor worker function to dispatch chunk construction
+
+			void constructChunkProcess_impl() {
+				runFencedProcess_impl([this] {
+					for (u32 i = 0; i < m_source.threadCount; i++)
+						threadAssignFenced_impl<TaskGSChunkProcessorWorker>(
+						    m_context->distor, m_context->threadStatusCounter,
+						    TaskGSChunkProcessorWorker::Argument{ this, i });
+				});
+			}
+
+			// ---------------- Processor Worker Dispatch ----------------
+
+			// this function will be called by TaskGSChunkProcessorWorker
+			// it is the root function of a processor
+			void constructChunkProcessProcessorWorker_impl(u32 contextIndex) {
+				ProcessorContext_impl& context = m_processorContextArray[contextIndex];
+			}
+
+		private:
+			// ================ Chunk Construction ================
+			// construction logic of a single chunk
+
+			/// @param id the index of the chunk in master index array
+			void constructChunk_impl(u32 id) {
+			}
+
+
+
 		} m_chunk;
+
+
 
 
 
@@ -1313,6 +1713,11 @@ private:
 		}
 	}
 };
+
+void Engine::TaskGSChunkProcessorWorker::Argument::operator()() {
+	static_cast<Engine::GridSystem_impl::ChunkGrid_impl*>(chunkPtr)
+	    ->constructChunkProcessProcessorWorker_impl(contextIndex);
+}
 
 } // namespace tx::ParticleDynamics
 
