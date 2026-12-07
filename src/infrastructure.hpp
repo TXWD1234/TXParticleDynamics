@@ -17,6 +17,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -1308,12 +1309,19 @@ class StaticArenaGenerator {
 public:
 	// ================ Public Interface ================
 
-	/// @param ptr will be assigned to the
-	/// Warning: the object who owns @param ptr must not be moved
+	/// @param callback will be called after memory is allocated and claimed
+	void allocate(u32 size, std::function<void(void*, u32)> callback = tx::Nothing{},
+	              u32 align = 1) {
+		m_spec.allocate(size, align);
+		m_cbs.push_back(callback);
+	}
 	template <class T>
-	void allocate(T*& ptr, u32 count = 1, u32 align = alignof(T)) {
+	void allocate(u32 count, std::function<void(T*, u32)> callback = tx::Nothing{},
+	              u32 align = alignof(T)) {
 		m_spec.allocate<T>(count, align);
-		m_ptrs.push_back(reinterpret_cast<void**>(&ptr));
+		m_cbs.push_back([cb = std::move(callback)](void* ptr, u32 size) {
+			cb(static_cast<T*>(ptr), size);
+		});
 	}
 
 public:
@@ -1325,14 +1333,14 @@ public:
 	template <std::invocable<StaticArenaGenerator&> Func,
 	          tx::allocator Allocator = std::allocator<u8>>
 	static StaticArena generate(Func&& f, Allocator alloc = Allocator{}) {
-		StaticArenaGenerator genor;
-		f(genor);
-		return generate(std::move(genor), std::move(alloc));
+		StaticArenaGenerator generator;
+		f(generator);
+		return generate(std::move(generator), std::move(alloc));
 	}
 
 private:
 	StaticArena::Specifyer m_spec;
-	std::vector<void**> m_ptrs;
+	std::vector<std::function<void(void*, u32)>> m_cbs;
 
 private:
 	template <tx::allocator Allocator>
@@ -1340,8 +1348,9 @@ private:
 		return StaticArena(
 		    [this](StaticArena::Specifyer& spec) { spec = std::move(m_spec); },
 		    [this](StaticArena::Claimer<Allocator>& claimer) {
-			    for (u32 i = 0; i < m_ptrs.size(); i++) {
-				    *m_ptrs[i] = claimer.claim();
+			    for (u32 i = 0; i < m_cbs.size(); i++) {
+				    u32 size = claimer.querySize();
+				    m_cbs[i](claimer.claim(), size);
 			    }
 		    },
 		    std::move(alloc));
