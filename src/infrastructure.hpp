@@ -523,29 +523,49 @@ public:
 	constexpr auto data() const noexcept { return std::to_address(self().begin()); }
 };
 
-template <class T, tx::allocator Allocator = std::allocator<T>>
-class AlternatingBuffer
-    : public ContainerViewingInterface<AlternatingBuffer<T, Allocator>> {
+template <class T>
+class AlternatingBufferOverlay
+    : public ContainerViewingInterface<AlternatingBufferOverlay<T>> {
 private:
 	using View = UniformPartedView<T>;
 
 public:
-	AlternatingBuffer() = default;
-	AlternatingBuffer(u32 bufferSize, u32 bufferCount = 2,
-	                  Allocator alloc = Allocator{})
-	    : m_data(bufferSize * bufferCount, alloc),
-	      m_bufferSize(bufferSize), m_bufferCount(bufferCount) {
+	struct Parameters {
+		u32 bufferCount = 2;
+	};
+
+	AlternatingBufferOverlay() = default;
+	/// @param buffer the aggregate buffer assigned to this overlay
+	/// @param bufferSize the aggregate size of the provided buffer (in element)
+	/// @param bufferCount the expected count of sub buffers the aggregate
+	/// buffer will be divided into
+	///
+	/// If bufferSize / bufferCount is not an exact fit, the leftover memory
+	/// will simply be discarded. Such case should be avoided.
+	AlternatingBufferOverlay(
+	    T* aggregateBufferPtr, u32 aggregateBufferSize, Parameters param = {})
+	    : m_buffer(aggregateBufferPtr, aggregateBufferSize),
+	      m_bufferSize(aggregateBufferSize / param.bufferCount),
+	      m_bufferCount(param.bufferCount) {}
+	AlternatingBufferOverlay(std::span<T> aggregateBuffer, Parameters param = {})
+	    : AlternatingBufferOverlay(
+	          aggregateBuffer.data(), static_cast<u32>(aggregateBuffer.size()),
+	          param) {}
+
+public:
+	// ================ Public Interface ================
+
+	static u32 findAggregateSize(u32 bufferSize, u32 bufferCount = 2) {
+		return bufferSize * bufferCount;
 	}
 
 	template <class Self>
 	std::span<tx::const_propagate<Self, T>> buffer(this Self&& self, i32 index = 0) {
 		return View::at(impl::findSignedWrappedPhysIndex(
 		                    self.m_index + index, (i32)self.m_bufferCount),
-		                self.m_data.data, self.m_bufferSize);
+		                self.m_buffer.data, self.m_bufferSize);
 	}
-	void swap() {
-		m_index = (m_index + 1) % m_bufferCount;
-	}
+	void swap() { m_index = (m_index + 1) % m_bufferCount; }
 
 	template <class Self>
 	auto begin(this Self&& self) { return self.buffer().begin(); }
@@ -553,9 +573,9 @@ public:
 	auto end(this Self&& self) { return self.buffer().end(); }
 
 private:
-	tx::BasicStorage<T, Allocator> m_data;
+	tx::BasicSpan<T> m_buffer; // aggregate buffer
 	i32 m_index = 0;
-	u32 m_bufferSize = 0, m_bufferCount = 0;
+	u32 m_bufferSize = 0, m_bufferCount = 0; // sub buffer
 };
 
 // ################ Dynamic Memory Management ################
@@ -1129,7 +1149,7 @@ public:
 public:
 	// ================ Claim ================
 
-	template <tx::allocator Allocator>
+	template <tx::allocator Allocator = std::allocator<u8>>
 	class Claimer {
 		friend class StaticArena;
 
@@ -1195,8 +1215,18 @@ public:
 			m_state.allocHead += size;
 			return ret;
 		}
+		u32 querySize() {
+			if (exhausted()) throw std::runtime_error(
+				"StaticArena::Claimer: Bad claim. "
+				"Attempting to claimed more allocations than specified.");
+			auto [size, align] = m_registry[m_state.allocIndex];
+			return size;
+		}
 		template <class T>
-		T* claim() { return static_cast<T*>(claim()); }
+		std::span<T> claim() {
+			u32 size = querySize();
+			return std::span(static_cast<T*>(claim()), size);
+		}
 
 		bool exhausted() const { return m_registry.size() == m_state.allocIndex; }
 
@@ -1221,7 +1251,7 @@ public:
 	 * The Claimer will be nulled after construction of the StaticArena. It
 	 * shall be destoryed immediately after.
 	 */
-	template <tx::allocator Allocator>
+	template <tx::allocator Allocator = std::allocator<u8>>
 	StaticArena(Claimer<Allocator>&& claimer)
 	    : m_freer([&] {
 		      if (!claimer.exhausted()) throw std::runtime_error(
@@ -1238,6 +1268,16 @@ public:
 	StaticArena(SpecifyFunc&& sf, ClaimFunc&& cf, Allocator alloc = Allocator{})
 	    : StaticArena([&] {
 		      Claimer<Allocator> claimer(std::forward<SpecifyFunc>(sf), alloc);
+		      cf(claimer);
+		      return claimer;
+	      }()) {}
+	// std::allocator overload
+	template <std::invocable<Specifyer&> SpecifyFunc,
+	          std::invocable<Claimer<std::allocator<u8>>&> ClaimFunc>
+	StaticArena(SpecifyFunc&& sf, ClaimFunc&& cf)
+	    : StaticArena([&] {
+		      Claimer<std::allocator<u8>> claimer(
+		          std::forward<SpecifyFunc>(sf), std::allocator<u8>{});
 		      cf(claimer);
 		      return claimer;
 	      }()) {}
@@ -1277,12 +1317,13 @@ public:
 	}
 
 public:
-	template <tx::allocator Allocator>
+	template <tx::allocator Allocator = std::allocator<u8>>
 	static StaticArena generate(StaticArenaGenerator&& generator,
 	                            Allocator alloc = Allocator{}) {
 		return generator.generate_impl(std::move(alloc));
 	}
-	template <std::invocable<StaticArenaGenerator&> Func, tx::allocator Allocator>
+	template <std::invocable<StaticArenaGenerator&> Func,
+	          tx::allocator Allocator = std::allocator<u8>>
 	static StaticArena generate(Func&& f, Allocator alloc = Allocator{}) {
 		StaticArenaGenerator genor;
 		f(genor);
