@@ -1394,6 +1394,7 @@ private:
 				// construct offset array and collect meta data:
 				// - processorMaxObject
 				// distributed in processor distribution
+				std::fill(offsetArray.begin(), offsetArray.end(), tx::InvalidU32);
 				dispatchProcess_impl(
 				    m_data.validChunk.count, [this](u32 begin, u32 end, u32 i) {
 					    threadAssignFenced_impl<TaskGSChunkInitConstructConstructMeta>(
@@ -1495,8 +1496,9 @@ private:
 					// pos relative to chunk center, ranging in [-1.0f, 1.0f]
 					vec2 pos = (m_source.master->m_source.pos[posIndex] - chunkPos) /
 					           (chunkSideLen * 0.5f);
-					u16 gridIndex = ZGridToIndex(uvec2(
-					    NDCtoWorld(pos, m_context->ChunkSideCellCount)));
+					u16 gridIndex = tx::ZGridToIndex(tx::min(
+					    uvec2(tx::NDCtoWorld(pos, m_context->ChunkSideCellCount)),
+					    uvec2(m_context->ChunkSideCellCount - 1)));
 					context.data.sourceGridIndex.data[i] = gridIndex;
 					context.data.resultIndex.data[gridIndex]++;
 				}

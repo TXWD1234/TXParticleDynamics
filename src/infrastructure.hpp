@@ -15,6 +15,7 @@
 #include <GLFW/glfw3.h>
 #include <atomic>
 #include <concepts>
+#include <cstddef>
 #include <cstdlib>
 #include <memory>
 #include <new>
@@ -1050,6 +1051,215 @@ template <class T>
 DynamicArenaOverlay::Allocator<T> DynamicArenaOverlay::allocator() {
 	return Allocator<T>(*this);
 }
+
+// ################ State Memory Management ################
+
+// Init time allocation planner
+// Designed targeting flexibility, convenience and efficiency.
+// The intended usage of this arena is to bulk initialize large-scale,
+// persistent allocation of a system at startup.
+// The purpose of this arena is to make the memory usage of the system
+// continuous.
+// It is NOT designed for dynamic allocation.
+class StaticArena {
+	/**
+	 * There are 2 stages to the usage of StaticArena:
+	 * - Initialization
+	 * - Runtime
+	 * In which the logic of StaticArena only serves the former. During runtime
+	 * when all allocation are claimed, the StaticArena object should not be
+	 * interacted with. It is only kept as member of a class for RAII memory
+	 * managing.
+	 * 
+	 * The initialization of StaticArena consist of 2 phases:
+	 * - Specify
+	 *   Describe the meta of each allocation.
+	 * - Claim
+	 *   After actual memory allocation, claim the actual pointer of each
+	 *   allocation
+	 * Note that these stages are inter connected only with the sequence of
+	 * allocation. Which means the sequence of claiming the allocations must
+	 * match the sequence of specifying them.
+	 */
+
+private:
+	// ================ Specification ================
+	/**
+ 	 * Accumulate the allocation description for aggregate allocation.
+ 	 */
+
+	struct Allocation {
+		u32 size = 0;
+		u32 align = 1;
+	};
+
+public:
+	class Specifyer {
+		friend class StaticArena;
+
+	public:
+		Specifyer() = default;
+		Specifyer(const Specifyer& other) = delete;
+		Specifyer& operator=(const Specifyer& other) = delete;
+		Specifyer(Specifyer&& other) = default;
+		Specifyer& operator=(Specifyer&& other) = default;
+
+	public:
+		void allocate(u32 size, u32 align = alignof(u32)) {
+			m_registry.push_back(Allocation{ size, align });
+			m_meta.size = tx::nextAlign(m_meta.size, align) + size;
+			m_meta.align = std::max(m_meta.align, align);
+		}
+		template <class T>
+		void allocate(u32 count, u32 align = alignof(T)) {
+			if (align < alignof(T)) throw std::runtime_error(
+				"StaticArena::Specifyer: Bad alloc. "
+				"Align provided underflow type alignment.");
+			allocate(count * sizeof(T), align);
+		}
+
+	private:
+		std::vector<Allocation> m_registry;
+		struct Meta_impl {
+			u32 size = 0;
+			u32 align = 1; // max align
+		} m_meta;
+	};
+
+public:
+	// ================ Claim ================
+
+	template <tx::allocator Allocator>
+	class Claimer {
+		friend class StaticArena;
+
+	private:
+		using alloc_traits = tx::typed_allocator_traits<Allocator, u8>;
+		[[no_unique_address]] Allocator m_allocator;
+
+	public:
+		Claimer(Specifyer&& spec, Allocator alloc = Allocator{})
+		    : m_allocator(std::move(alloc)),
+		      m_buffer(alloc_traits::allocate(
+		                   m_allocator, spec.m_meta.size + spec.m_meta.align),
+			           spec.m_meta.size + spec.m_meta.align),
+		      m_registry(std::move(spec.m_registry)),
+		      m_state(0, tx::nextAlign(m_buffer.data, spec.m_meta.align)) {}
+		~Claimer() {
+			if (m_buffer.data) alloc_traits::deallocate(
+				m_allocator, m_buffer.data, m_buffer.size);
+		}
+
+		Claimer(const Claimer& other) = delete;
+		Claimer& operator=(const Claimer& other) = delete;
+
+		Claimer(Claimer&& other)
+		    : m_allocator(std::move(other.m_allocator)),
+		      m_buffer(std::exchange(other.m_buffer, {})),
+		      m_registry(std::move(other.m_registry)),
+		      m_state(std::exchange(other.m_state, {})) {}
+		Claimer& operator=(Claimer&& other) {
+			if (this == &other) return *this;
+			if (m_buffer.data) alloc_traits::deallocate(
+				m_allocator, m_buffer.data, m_buffer.size);
+
+			m_allocator = std::move(other.m_allocator);
+			m_buffer = std::exchange(other.m_buffer, {});
+			m_registry = std::move(other.m_registry);
+			m_state = std::exchange(other.m_state, {});
+
+			return *this;
+		}
+
+
+	public:
+		// ================ Public Interface ================
+
+		// claiming is completely sequence dependent
+		// the sequence of claiming must match the sequence of allocating
+		void* claim() {
+			if (exhausted()) throw std::runtime_error(
+				"StaticArena::Claimer: Bad claim. "
+				"Attempting to claimed more allocations than specified.");
+			auto [size, align] = m_registry[m_state.allocIndex++];
+			m_state.allocHead = tx::nextAlign(m_state.allocHead, align);
+			void* ret = static_cast<void*>(m_state.allocHead);
+			m_state.allocHead += size;
+			return ret;
+		}
+		template <class T>
+		T* claim() { return static_cast<T*>(claim()); }
+
+		bool exhausted() const { return m_registry.size() == m_state.allocIndex; }
+
+	private:
+		tx::BasicSpan<u8> m_buffer;
+		std::vector<Allocation> m_registry;
+		struct State_impl {
+			u32 allocIndex = 0;
+			u8* allocHead = nullptr;
+		} m_state;
+	};
+
+public:
+	/**
+	 * The StaticArena object itself shall be a persistent member through out
+	 * the lifetime of the parent. However, it is only for RAII memory
+	 * management, and should not be interacted with during runtime.
+	 * All pointers should be already acquired during the Claim phase.
+	 * 
+	 * When constructing a StaticArena object, all allocations in Claimer must
+	 * be already claimed.
+	 * The Claimer will be nulled after construction of the StaticArena. It
+	 * shall be destoryed immediately after.
+	 */
+	template <tx::allocator Allocator>
+	StaticArena(Claimer<Allocator>&& claimer)
+	    : m_freer([&] {
+		      if (!claimer.exhausted()) throw std::runtime_error(
+			      "StaticArena: Bad construction. Claimer not exhausted.");
+		      return [alloc = claimer.m_allocator,
+			          buffer = claimer.m_buffer] {
+			      Claimer<Allocator>::alloc_traits::deallocate(
+			          alloc, buffer.data, buffer.size);
+		      };
+	      }()) { claimer.m_buffer.data = nullptr; }
+	~StaticArena() {
+		if (m_freer) m_freer();
+	}
+
+	StaticArena(const StaticArena& other) = delete;
+	StaticArena& operator=(const StaticArena& other) = delete;
+	StaticArena(StaticArena&& other)
+	    : m_freer(std::move(other.m_freer)) { other.m_freer = nullptr; }
+	StaticArena& operator=(StaticArena&& other) {
+		if (m_freer) m_freer();
+		m_freer = std::move(other.m_freer);
+		other.m_freer = nullptr;
+		return *this;
+	}
+
+private:
+	std::function<void()> m_freer;
+};
+
+class StateArenaGenerator {
+public:
+	// ================ Public Interface ================
+
+	/// @param ptr will be assigned to the
+	/// Warning: the memory where @param ptr is must not be moved
+	template <class T>
+	void allocate(T*& ptr, u32 count = 1, u32 align = alignof(T)) {
+	}
+
+	StaticArena generate() {
+	}
+
+private:
+	//StaticArena::Specification m_spec;
+	std::vector<void**> m_ptrs;
+};
 
 // ################ Camera System ################
 

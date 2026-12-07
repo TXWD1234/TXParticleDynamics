@@ -15,7 +15,7 @@ The test machine specs:
 **GPU**: NVIDIA GeForce RTX 5060 Max-Q / Mobile 
 **RAM**: 23744MiB
 
-### Substep settings
+### 2. Substep settings
 The peak performance profile data is achieved in the lowest substep (1), which is how many times the simluation updates each frame, the more times the accurate the simulation is, but also slower.
 The default substep is 8 for physics stability. Make sure to set it to 1 if you want maximum performance:
 In `configure.lua`
@@ -23,9 +23,9 @@ In `configure.lua`
 pd.param.SubstepCount = 1
 ```
 
-### Force hardware acceleration
+### 3. Force hardware acceleration
 During my tests, I used a custom script to force the hardware to it's maximum limit.
-*Note that this script is made custom to arch linux, against my own machine. Expect errors and changes required to the script.*
+*Note that this script is made custom to arch linux, against my own machine. Expect errors and changes required to the script if you attempt it yourself.*
 ```bash
 # set all CPU to performace mode
 echo "performance" | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference > /dev/null
