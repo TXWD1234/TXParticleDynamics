@@ -1145,6 +1145,14 @@ public:
 			           spec.m_meta.size + spec.m_meta.align),
 		      m_registry(std::move(spec.m_registry)),
 		      m_state(0, tx::nextAlign(m_buffer.data, spec.m_meta.align)) {}
+		template <std::invocable<Specifyer&> Func>
+		Claimer(Func&& f, Allocator alloc = Allocator{})
+		    : Claimer([&] {
+			      Specifyer spec;
+			      f(spec);
+			      return spec;
+		      }(),
+			          std::move(alloc)) {}
 		~Claimer() {
 			if (m_buffer.data) alloc_traits::deallocate(
 				m_allocator, m_buffer.data, m_buffer.size);
@@ -1218,12 +1226,21 @@ public:
 	    : m_freer([&] {
 		      if (!claimer.exhausted()) throw std::runtime_error(
 			      "StaticArena: Bad construction. Claimer not exhausted.");
-		      return [alloc = claimer.m_allocator,
+		      return [alloc = std::move(claimer.m_allocator),
 			          buffer = claimer.m_buffer] {
 			      Claimer<Allocator>::alloc_traits::deallocate(
 			          alloc, buffer.data, buffer.size);
 		      };
 	      }()) { claimer.m_buffer.data = nullptr; }
+	template <tx::allocator Allocator,
+	          std::invocable<Specifyer&> SpecifyFunc,
+	          std::invocable<Claimer<Allocator>&> ClaimFunc>
+	StaticArena(SpecifyFunc&& sf, ClaimFunc&& cf, Allocator alloc)
+	    : StaticArena([&] {
+		      Claimer<Allocator> claimer(std::forward<SpecifyFunc>(sf), alloc);
+		      cf(claimer);
+		      return claimer;
+	      }()) {}
 	~StaticArena() {
 		if (m_freer) m_freer();
 	}
@@ -1243,7 +1260,7 @@ private:
 	std::function<void()> m_freer;
 };
 
-class StateArenaGenerator {
+class StaticArenaGenerator {
 public:
 	// ================ Public Interface ================
 
@@ -1253,11 +1270,12 @@ public:
 	void allocate(T*& ptr, u32 count = 1, u32 align = alignof(T)) {
 	}
 
-	StaticArena generate() {
+public:
+	static StaticArena generate(StaticArenaGenerator&& arena) {
 	}
 
 private:
-	//StaticArena::Specification m_spec;
+	StaticArena::Specifyer m_spec;
 	std::vector<void**> m_ptrs;
 };
 
