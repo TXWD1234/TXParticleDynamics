@@ -1235,7 +1235,7 @@ public:
 	template <tx::allocator Allocator,
 	          std::invocable<Specifyer&> SpecifyFunc,
 	          std::invocable<Claimer<Allocator>&> ClaimFunc>
-	StaticArena(SpecifyFunc&& sf, ClaimFunc&& cf, Allocator alloc)
+	StaticArena(SpecifyFunc&& sf, ClaimFunc&& cf, Allocator alloc = Allocator{})
 	    : StaticArena([&] {
 		      Claimer<Allocator> claimer(std::forward<SpecifyFunc>(sf), alloc);
 		      cf(claimer);
@@ -1260,23 +1260,51 @@ private:
 	std::function<void()> m_freer;
 };
 
+/**
+ * WARNING: The pointers supplied to the generator must not be relocated before
+ * generate being called.
+ */
 class StaticArenaGenerator {
 public:
 	// ================ Public Interface ================
 
 	/// @param ptr will be assigned to the
-	/// Warning: the memory where @param ptr is must not be moved
+	/// Warning: the object who owns @param ptr must not be moved
 	template <class T>
 	void allocate(T*& ptr, u32 count = 1, u32 align = alignof(T)) {
+		m_spec.allocate<T>(count, align);
+		m_ptrs.push_back(reinterpret_cast<void**>(&ptr));
 	}
 
 public:
-	static StaticArena generate(StaticArenaGenerator&& arena) {
+	template <tx::allocator Allocator>
+	static StaticArena generate(StaticArenaGenerator&& generator,
+	                            Allocator alloc = Allocator{}) {
+		return generator.generate_impl(std::move(alloc));
+	}
+	template <std::invocable<StaticArenaGenerator&> Func, tx::allocator Allocator>
+	static StaticArena generate(Func&& f, Allocator alloc = Allocator{}) {
+		StaticArenaGenerator genor;
+		f(genor);
+		return generate(std::move(genor), std::move(alloc));
 	}
 
 private:
 	StaticArena::Specifyer m_spec;
 	std::vector<void**> m_ptrs;
+
+private:
+	template <tx::allocator Allocator>
+	StaticArena generate_impl(Allocator&& alloc) {
+		return StaticArena(
+		    [this](StaticArena::Specifyer& spec) { spec = std::move(m_spec); },
+		    [this](StaticArena::Claimer<Allocator>& claimer) {
+			    for (u32 i = 0; i < m_ptrs.size(); i++) {
+				    *m_ptrs[i] = claimer.claim();
+			    }
+		    },
+		    std::move(alloc));
+	}
 };
 
 // ################ Camera System ################
