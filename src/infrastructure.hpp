@@ -1357,6 +1357,37 @@ private:
 	}
 };
 
+template <class T>
+struct StaticArenaStorage {
+	using value_type = T;
+
+	StaticArenaStorage(u32 size, StaticArenaGenerator& generator) {
+		generator.allocate<T>(size, [this](T* ptr, u32 size_) {
+			this->data = ptr;
+			this->size = size_;
+		});
+	}
+	StaticArenaStorage() = default;
+
+	StaticArenaStorage(const StaticArenaStorage& other) = delete;
+	StaticArenaStorage& operator=(const StaticArenaStorage& other) = delete;
+	StaticArenaStorage(StaticArenaStorage&& other) = delete;
+	StaticArenaStorage& operator=(StaticArenaStorage&& other) = delete;
+
+	static StaticArenaStorage move(StaticArenaStorage&& other) {
+		return StaticArenaStorage{ std::exchange(other.data, nullptr),
+		                           std::exchange(other.size, 0) };
+	}
+
+	operator std::span<T>() const { return std::span<T>(data, data + size); }
+
+	T* data = nullptr;
+	u32 size = 0;
+
+private:
+	StaticArenaStorage(T* d, u32 s) : data(d), size(s) {}
+};
+
 // ################ Camera System ################
 
 struct CameraControllerConfig {
