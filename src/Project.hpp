@@ -157,7 +157,7 @@ private:
 			}
 		}
 		static uvec2 findGridPos(vec2 pos, f32 SideCellCount) {
-			return tx::toCoord<u32>((pos + vec2(1.0f)) * 0.5f * SideCellCount);
+			return tx::toCoord<u32>((pos + vec2(1.0f)) * (0.5f * SideCellCount));
 		}
 		// check if v as a x/y coordinate is out of bound
 		// produces 0b1111111111111111 when out of bound
@@ -448,7 +448,6 @@ private:
 		void operator()(std::variant<Args...>& varg) {
 			Argument& arg = std::get<Argument>(varg);
 			u32 max = 0;
-			u32 acc = arg.begin;
 			for (u32 i = 0; i < arg.size; i++) {
 				u32 curr = *(arg.src + i);
 				max = std::max(curr, max);
@@ -630,9 +629,11 @@ private:
 			              threads, Distributor(threads), counter,
 			              aggregateSideCellCount,
 			              u32{ 1 } << cutoff,
-			              u32{ 1 } << (exponent - cutoff));
+			              u32{ 1 } << (exponent - cutoff),
+			              MaxEntityCount);
 		          }()),
-		      m_master(MaxEntityCount, &m_context) {}
+		      m_master(&m_context),
+		      m_chunk(&m_master, &m_context) {}
 
 		u32 findMasterChunkRatioCutoff_impl(u32 exponent) {
 			// The range of the grid is deliberately hard bounded, because
@@ -719,6 +720,8 @@ private:
 			u32 AggregateSideCellCount = 0;
 			u32 MasterSideCellCount = 0;
 			u32 ChunkSideCellCount = 0;
+
+			u32 MaxEntityCount = 0;
 		} m_context;
 
 	private:
@@ -726,12 +729,11 @@ private:
 
 		class MasterGrid_impl {
 		public:
-			MasterGrid_impl(
-			    u32 MaxEntityCount, Context_impl* context)
+			MasterGrid_impl(Context_impl* context)
 			    : m_context(context) {
 				initState_impl();
 				initBuffers_impl(
-				    MaxEntityCount,
+				    context->MaxEntityCount,
 				    m_context->MasterSideCellCount,
 				    context->threads.size());
 				initConstBuffers_impl();
@@ -1155,7 +1157,7 @@ private:
 
 			void update() { construct_impl(); }
 
-			void assignBuffer(u32* buffer, u32 size) {
+			void assignBuffer(u8* buffer, u32 size) {
 				initAssign_impl(buffer, size);
 			}
 
@@ -1203,26 +1205,31 @@ private:
 			// ================ Chunk Construction Data ================
 
 			// per-processor context
-			struct ProcessorContext_impl {
+			struct alignas(tx::CacheLineSize) ProcessorContext_impl {
 				struct Data_impl {
 					// persistent members
+					template <class T>
 					using SpillBuffer = tx::SpillBufferOverlay<
-					    u32, tx::DynamicArenaOverlay::Allocator<u32>>;
+					    T, tx::DynamicArenaOverlay::Allocator<T>>;
 
-					std::optional<SpillBuffer> resultDestBuffer;
-					std::optional<SpillBuffer> sourceGridIndexBuffer;
+					std::optional<SpillBuffer<u32>> resultDestBuffer;
+					std::optional<SpillBuffer<u16>> sourceGridIndexBuffer;
 
 					// result buffers
 
-					tx::BasicSpan<u32> resultIndex; // memory in indexArray
+					// memory in indexArray, update every chunk
+					tx::BasicSpan<u16> resultIndex;
 					tx::BasicSpan<u32> resultDest; // local stashing hologram
 
 					// intermediate buffers
 
-					tx::BasicSpan<u32> sourceGridIndex; // cached grid index
+					tx::BasicSpan<u16> sourceGridIndex; // cached grid index
 				} data;
 
 				struct State_impl {
+					/**
+					 * state is updated after processing every chunk
+					 */
 					u16* indexBufferHead = nullptr;
 					u32* chunkSrc = nullptr;
 					u32 chunkCount = 0;
@@ -1284,7 +1291,9 @@ private:
 
 				offsetArray.resize(m_source.chunkCount);
 				std::fill(offsetArray.begin(), offsetArray.end(), tx::InvalidU32);
-				indexArray.resize(m_source.chunkCount * m_source.chunkSize);
+				u32 maxPossibleActiveChunkCount = std::min(
+				    m_source.chunkCount, m_context->MaxEntityCount);
+				indexArray.resize(maxPossibleActiveChunkCount * m_source.chunkSize);
 				m_processorContextArray.resize(m_source.threadCount);
 
 				// init intermediate buffers
@@ -1297,23 +1306,26 @@ private:
 			// ---------------- Buffer Assignment ----------------
 
 			// global, per buffer assignment
-			void initAssign_impl(u32* buffer, u32 size) {
-				u32 chunkObjectCount = CellMaxObjectCount * sq(m_context->ChunkSideCellCount);
+			void initAssign_impl(u8* buffer, u32 size) {
+				// all sizes are in unit of byte
+
+				u32 chunkObjectCount =
+				    CellMaxObjectCount * sq(m_context->ChunkSideCellCount);
 				// calculating the footprint of one processor context
 				// must be constructed if adding a buffer to the processor context
-				u32 contextSize = chunkObjectCount * 2;
+				u32 contextSize = chunkObjectCount * sizeof(u32) +
+				                  chunkObjectCount * sizeof(u16);
 				u32 contextFootprint = tx::nextAlign(contextSize, tx::CacheLineSize);
 
 				// align buffer to cache line
-				u32* bufferAligned = tx::nextAlign(buffer, tx::CacheLineSize);
+				u8* bufferAligned = tx::nextAlign(buffer, tx::CacheLineSize);
 				size -= static_cast<u32>(bufferAligned - buffer);
 				buffer = bufferAligned;
 
-				u32 contextAggregateFootprint =
-				    contextFootprint * m_context->threads.size();
+				u32 contextAggregateFootprint = contextFootprint * m_source.threadCount;
 				DynamicArenaOverlay arena(buffer + contextAggregateFootprint,
 				                          size - contextAggregateFootprint);
-				for (u32 i = 0; i < m_context->threads.size(); i++) {
+				for (u32 i = 0; i < m_source.threadCount; i++) {
 					initAssignProcessor_impl(
 					    m_processorContextArray[i],
 					    tx::consumeBuffer(buffer, contextFootprint), arena);
@@ -1321,15 +1333,15 @@ private:
 			}
 			// per processor, per buffer assignment
 			void initAssignProcessor_impl(
-			    ProcessorContext_impl& context, u32* buffer, DynamicArenaOverlay arena) {
+			    ProcessorContext_impl& context, u8* buffer, DynamicArenaOverlay arena) {
 				u32 chunkObjectCount = CellMaxObjectCount * sq(m_context->ChunkSideCellCount);
 
 				context.data.resultDestBuffer.emplace(
-				    tx::consumeBuffer(buffer, chunkObjectCount),
+				    tx::consumeBuffer<u32>(buffer, chunkObjectCount),
 				    chunkObjectCount, arena.allocator<u32>());
 				context.data.sourceGridIndexBuffer.emplace(
-				    tx::consumeBuffer(buffer, chunkObjectCount),
-				    chunkObjectCount, arena.allocator<u32>());
+				    tx::consumeBuffer<u16>(buffer, chunkObjectCount),
+				    chunkObjectCount, arena.allocator<u16>());
 
 				// skiping resultIndex since it is dynamically allocated every
 				// construct
@@ -1404,9 +1416,10 @@ private:
 			void initConstructProcessor_impl(u32 contextIndex, u32& indexBufferHead) {
 				ProcessorContext_impl& context = m_processorContextArray[contextIndex];
 				u32 maxObject = m_data.processorMaxObject.data[contextIndex]; // max object count
+				context.data.resultIndex.data = indexArray.data() + indexBufferHead;
+				context.data.resultIndex.size = m_source.chunkSize;
 				context.data.resultDest = context.data.resultDestBuffer->request(maxObject);
 				context.data.sourceGridIndex = context.data.sourceGridIndexBuffer->request(maxObject);
-				context.state.indexBufferHead = indexArray.data() + indexBufferHead;
 				indexBufferHead += context.state.chunkCount * m_source.chunkSize;
 			}
 
@@ -1437,15 +1450,88 @@ private:
 			// it is the root function of a processor
 			void constructChunkProcessProcessorWorker_impl(u32 contextIndex) {
 				ProcessorContext_impl& context = m_processorContextArray[contextIndex];
+				for (u32 i = 0; i < context.state.chunkCount; i++) {
+					constructChunk_impl(context);
+					context.state.chunkSrc++;
+					context.data.resultIndex.data += m_source.chunkSize;
+				}
 			}
 
 		private:
 			// ================ Chunk Construction ================
 			// construction logic of a single chunk
+			// chunk information is extracted from ProcessorContext::State_impl
 
 			/// @param id the index of the chunk in master index array
-			void constructChunk_impl(u32 id) {
+			void constructChunk_impl(ProcessorContext_impl& context) {
+				std::fill(context.data.resultIndex.data,
+				          context.data.resultIndex.data + context.data.resultIndex.size, 0);
+				constructChunkPrimaryIteration_impl(context);
+				constructChunkBuildPSA_impl(context);
+				constructChunkSecondaryIteration_impl(context);
+				std::copy(context.data.resultDest.data,
+				          context.data.resultDest.data + chunkSize(*context.state.chunkSrc),
+				          m_source.master->destArray.data() +
+				              chunkBegin(*context.state.chunkSrc));
 			}
+			/**
+			 * The first iteration over the objects in the chunk.
+			 * This iteration computes the grid index of each object,
+			 * and accumulate cell object count in index array.
+			 */
+			void constructChunkPrimaryIteration_impl(ProcessorContext_impl& context) {
+				u32 chunkIndex = *context.state.chunkSrc;
+				u32 begin = chunkBegin(chunkIndex);
+				u32 size = chunkSize(chunkIndex);
+
+				f32 chunkSideLen = 2.0f / m_context->MasterSideCellCount;
+				// center of the chunk
+				vec2 chunkPos = tx::worldToNDC(vec2(tx::ZGridToPos(chunkIndex)),
+				                               m_context->MasterSideCellCount) +
+				                vec2(chunkSideLen * 0.5f);
+
+				for (u32 i = 0; i < size; i++) {
+					u32 posIndex = m_source.master->destArray[begin + i];
+					// pos relative to chunk center, ranging in [-1.0f, 1.0f]
+					vec2 pos = (m_source.master->m_source.pos[posIndex] - chunkPos) /
+					           (chunkSideLen * 0.5f);
+					u16 gridIndex = ZGridToIndex(uvec2(
+					    NDCtoWorld(pos, m_context->ChunkSideCellCount)));
+					context.data.sourceGridIndex.data[i] = gridIndex;
+					context.data.resultIndex.data[gridIndex]++;
+				}
+			}
+			/**
+			 * An exclusive begin psa is built here. During second iteration
+			 * each entry will be incremented exactly to their end, shifting
+			 * to an exclusive end psa, which is the desired result index
+			 * array.
+			 */
+			void constructChunkBuildPSA_impl(ProcessorContext_impl& context) {
+				u32 acc = 0;
+				for (u32 i = 0; i < context.data.resultIndex.size; i++) {
+					u32 old = acc;
+					acc += context.data.resultIndex.data[i];
+					context.data.resultIndex.data[i] = old;
+				}
+			}
+			/**
+			 * The second iteration over the objects in the chunk.
+			 * This iteration distributes destination array, increment the
+			 * index array to it's final form.
+			 */
+			void constructChunkSecondaryIteration_impl(ProcessorContext_impl& context) {
+				u32 chunkIndex = *context.state.chunkSrc;
+				u32 begin = chunkBegin(chunkIndex);
+				u32 size = chunkSize(chunkIndex);
+				for (u32 i = 0; i < size; i++) {
+					context.data.resultDest.data
+					    [context.data.resultIndex.data
+						     [context.data.sourceGridIndex.data[i]]++] =
+					    m_source.master->destArray[begin + i];
+				}
+			}
+
 
 
 

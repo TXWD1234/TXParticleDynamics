@@ -617,8 +617,11 @@ public:
 
 	DynamicArenaOverlay(void* data, u32 size, Config config = Config{})
 	    : m_data(static_cast<u8*>(data)) { init_impl(size, config); }
-	DynamicArenaOverlay(std::span<u8> buffer, Config config = Config{})
-	    : DynamicArenaOverlay(buffer.data(), static_cast<u32>(buffer.size()), config) {}
+	template <class T>
+	DynamicArenaOverlay(std::span<T> buffer, Config config = Config{})
+	    : DynamicArenaOverlay(buffer.data(),
+		                      static_cast<u32>(buffer.size() + sizeof(T)),
+		                      config) {}
 
 	DynamicArenaOverlay(const DynamicArenaOverlay& other) = default;
 	DynamicArenaOverlay& operator=(const DynamicArenaOverlay& other) = default;
