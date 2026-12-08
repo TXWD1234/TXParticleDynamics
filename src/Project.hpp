@@ -1615,6 +1615,8 @@ private:
 			// rotation
 			updateGravity_impl(vec2(-0.4f, -0.4f));
 			updateGravity_impl(vec2( 0.4f,  0.4f));
+			// basic
+			//updateGravity_impl(tx::Origin);
 			// clang-format on
 			updateObject_impl(dt);
 
