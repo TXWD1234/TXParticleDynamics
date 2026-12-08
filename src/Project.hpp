@@ -13,7 +13,6 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
-#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -45,14 +44,13 @@ struct EngineConfig {
 class Engine {
 public:
 	Engine(EngineParameters param, EngineConfig config)
-	    : m_param(param.SubstepCount, param.ObjectRadius),
-	      m_data(tx::AlternatingBuffer<vec2>(param.MaxEntityCount),
-		         tx::AlternatingBuffer<vec2>(param.MaxEntityCount),
-		         std::vector<vec2>(param.MaxEntityCount)),
+	    : m_param(param),
 	      m_config(config), m_threads(param.ThreadCount),
 	      m_distor(m_threads),
 	      m_gs(param.MaxEntityCount, m_param.ObjectRadius,
-		       m_threads, m_state.threadStatusCounter.get()) {}
+		       m_threads, m_state.threadStatusCounter.get()) {
+		memoryInit_impl();
+	}
 
 	Engine(const Engine& other) = delete;
 	Engine& operator=(const Engine& other) = delete;
@@ -66,7 +64,7 @@ public:
 
 	template <std::invocable<std::span<const vec2>> Func>
 	void draw(Func&& f) {
-		f(std::span(m_data.pos.begin(), m_data.pos.begin() + m_state.objectCount));
+		f(std::span(m_data.pos.data, m_data.pos.data + m_state.objectCount));
 	}
 
 public:
@@ -100,15 +98,15 @@ private:
 	// ################ Runtime Data ################
 
 	// determinded at construction
-	struct Parameters_impl {
-		u32 SubstepCount;
-		f32 ObjectRadius;
-	} m_param;
+	EngineParameters m_param;
 
 	struct Data_impl {
-		tx::AlternatingBuffer<vec2> pos;
-		tx::AlternatingBuffer<vec2> vel;
-		std::vector<vec2> acc;
+		tx::AlternatingBufferOverlay<vec2> posBuffer;
+		tx::AlternatingBufferOverlay<vec2> velBuffer;
+		tx::BasicSpan<vec2> pos;
+		tx::BasicSpan<vec2> vel;
+		tx::BasicSpan<vec2> acc;
+		// std::vector<vec2> acc;
 		// std::vector<u32> ids; // ID of objects to adapt sorting
 	} m_data;
 
@@ -121,17 +119,47 @@ private:
 	EngineConfig m_config;
 
 private:
-	// ################ Grid System Callable Helpers ################
+	// ################ Memory Management ################
 
-	// Sort the arrays according to the result of grid system update
-	// for grid system construct secondary sort
-	struct GridSystemBufferSorter_impl {
-		Data_impl* m_data;
-		void operator()(u32 prev, u32 curr) {
-			m_data->pos.buffer(1)[curr] = m_data->pos.buffer(0)[prev];
-			m_data->vel.buffer(1)[curr] = m_data->vel.buffer(0)[prev];
-		}
-	};
+	std::optional<StaticArena> m_arena; // contains all allocation of the engine
+
+	// ---------------- Helpers ----------------
+
+	template <class T, template <class...> class C>
+	static void memoryAllocBasic_impl(StaticArenaGenerator& generator, u32 size, C<T>& c) {
+		generator.allocate<T>(
+		    size, StaticArenaConstructBasicContainer{ c });
+	}
+	template <class T, template <class...> class C>
+	static void memoryAllocParam_impl(StaticArenaGenerator& generator, u32 size,
+	                                  C<T>& c, typename C<T>::Parameters p = {}) {
+		generator.allocate<T>(
+		    size, StaticArenaConstructParameterizedContainer{ c, p });
+	}
+
+	// ---------------- Dispatch ----------------
+
+	// aggregate memory initialization for the entire engine
+	void memoryInit_impl() {
+		m_arena.emplace(StaticArenaGenerator::generate(
+		    [this](StaticArenaGenerator& generator) {
+			    memoryInitBuffers_impl(generator);
+			    m_gs.memoryInitBuffers(generator);
+		    }));
+		memoryInitBufferData_impl();
+	}
+	// local initialization for engin level buffers
+	void memoryInitBuffers_impl(StaticArenaGenerator& generator) {
+		memoryAllocParam_impl(generator, m_param.MaxEntityCount * 2, m_data.posBuffer, { 2 });
+		memoryAllocParam_impl(generator, m_param.MaxEntityCount * 2, m_data.velBuffer, { 2 });
+		memoryAllocBasic_impl(generator, m_param.MaxEntityCount, m_data.acc);
+	}
+	// post claim init
+	void memoryInitBufferData_impl() {
+		m_data.pos = m_data.posBuffer.buffer();
+		m_data.vel = m_data.velBuffer.buffer();
+		m_gs.memoryInitBufferData();
+	}
 
 private:
 	// ################ Concurrency ################
@@ -438,6 +466,7 @@ private:
 	struct TaskGSChunkInitConstructConstructMeta {
 		struct Argument {
 			u32* src; // valid chunk (filtered master index array)
+			u32* indexSrc; // index array root from master
 			u32 size;
 			u32 begin; // offset of allocated range in chunk index array
 			u32 chunkSize; // size of the index array of one chunk
@@ -450,7 +479,7 @@ private:
 			u32 max = 0;
 			for (u32 i = 0; i < arg.size; i++) {
 				u32 curr = *(arg.src + i);
-				max = std::max(curr, max);
+				max = std::max(*(arg.indexSrc + curr + 1) - *(arg.indexSrc + curr), max);
 				*(arg.dest + curr) = arg.begin + i * arg.chunkSize;
 			}
 			*arg.maxDest = max;
@@ -602,6 +631,7 @@ private:
 
 	class GridSystem_impl {
 		friend TaskGSChunkProcessorWorker::Argument;
+		friend Engine;
 
 	public:
 		// ================ Task Utility ================
@@ -694,20 +724,32 @@ private:
 			m_master.update(posBuffer);
 		}
 
+		void memoryInitBuffers(StaticArenaGenerator& generator) {
+			m_master.memoryInitBuffers(generator);
+			m_chunk.memoryInitBuffers(generator);
+		}
+		void memoryInitBufferData() {
+			m_master.memoryInitBufferData();
+			m_chunk.memoryInitBufferData();
+			m_chunk.assignBuffer(
+			    m_master.memoryProvideReusableBuffer(),
+			    m_master.memoryProvideReusableBufferSize());
+		}
+
 	private:
 		// ================ Data Types ================
 
 		// dynamic buffer that consist a element count member
 		template <class T>
-		struct DBuffer : public tx::BasicStorage<T> {
-			using BasicStorage<T>::BasicStorage;
+		struct DBuffer : public tx::BasicSpan<T> {
+			using BasicSpan<T>::BasicSpan;
 			u32 count = 0;
 		};
 		template <class T>
-		using SBuffer = tx::BasicStorage<T>;
+		using SBuffer = tx::BasicSpan<T>;
 		// constant buffer containing value init once at startup
 		template <class T>
-		using CBuffer = tx::BasicStorage<T>;
+		using CBuffer = tx::BasicSpan<T>;
 
 	private:
 		// ================ Meta Data ================
@@ -730,14 +772,7 @@ private:
 		class MasterGrid_impl {
 		public:
 			MasterGrid_impl(Context_impl* context)
-			    : m_context(context) {
-				initState_impl();
-				initBuffers_impl(
-				    context->MaxEntityCount,
-				    m_context->MasterSideCellCount,
-				    context->threads.size());
-				initConstBuffers_impl();
-			}
+			    : m_context(context) { initState_impl(); }
 
 		public:
 			void update(std::span<const vec2> posBuffer) {
@@ -745,16 +780,31 @@ private:
 				construct_impl();
 			}
 
+			void memoryInitBuffers(StaticArenaGenerator& generator) {
+				initBuffers_impl(generator);
+			}
+			void memoryInitBufferData() { initBufferData_impl(); }
+
+			u8* memoryProvideReusableBuffer() {
+				return reinterpret_cast<u8*>(m_data.sourceGridPosRaw.data);
+			}
+			u32 memoryProvideReusableBufferSize() {
+				// hardcoded to the internal memory layout
+				return (m_context->MaxEntityCount * 5 +
+				        m_state.RadixBucketCount * (1 + m_context->threads.size() * 2) + 2) *
+				       sizeof(u32);
+			}
+
 		public:
 			// ================ Interface Data ================
 
 			// master index array
 			// mapping index range in position array of each chunk
-			std::vector<u32> indexArray;
+			SBuffer<u32> indexArray;
 			// destination array, aligned to new position array sorted in grid
 			// order, mapped by master index array, storing source index from
 			// previous position array
-			std::vector<u32> destArray;
+			SBuffer<u32> destArray;
 
 		public:
 			// ================ Meta Data ================
@@ -801,28 +851,33 @@ private:
 				m_state.RadixDigit = std::bit_width(m_context->MasterSideCellCount - 1);
 			}
 
-			void initBuffers_impl(u32 n, u32 gn, u32 t) {
-				indexArray.resize(sq(gn) + 1);
-				destArray.resize(n);
-
-				m_data.sourcePSABase = SBuffer<u32>(t + 1);
-				m_data.sourcePSABase.data[0] = 0;
-				m_data.sourceGridPosRaw = DBuffer<u32>(n);
-				m_data.sourceGridPos = DBuffer<u32>(n);
-				m_data.sourceObjectID = DBuffer<u32>(n);
-				m_data.primarySortBucket = DBuffer<u32>(n);
-				m_data.primarySortObjectID = DBuffer<u32>(n);
-				m_data.primarySortBucketIndex = SBuffer<u32>(
-				    m_state.RadixBucketCount * t + 2);
-				m_data.primarySortBucketIndex.data[0] = 0;
-				m_data.secondarySortBucketIndex = SBuffer<u32>(
-				    m_state.RadixBucketCount * t);
-				m_data.secondarySortBucketIndexSum = SBuffer<u32>(
-				    m_state.RadixBucketCount);
-				m_data.secondarySortDistribution = CBuffer<u32>(t);
-				m_data.secondarySortIndexArraySum = SBuffer<u32>(t);
+			void initBuffers_impl(
+			    StaticArenaGenerator& gen) {
+				// clang-format off
+				u32 n  = m_context->MaxEntityCount;
+				u32 gn = m_context->MasterSideCellCount;
+				u32 t  = m_context->threads.size();
+				u32 bn = m_state.RadixBucketCount;
+				memoryAllocBasic_impl(gen, sq(gn) + 1, indexArray);
+				memoryAllocBasic_impl(gen, n,          destArray);
+				memoryAllocBasic_impl(gen, t + 1,      m_data.sourcePSABase);
+				memoryAllocBasic_impl(gen, n,          m_data.sourceGridPosRaw);
+				memoryAllocBasic_impl(gen, n,          m_data.sourceGridPos);
+				memoryAllocBasic_impl(gen, n,          m_data.sourceObjectID);
+				memoryAllocBasic_impl(gen, n,          m_data.primarySortBucket);
+				memoryAllocBasic_impl(gen, n,          m_data.primarySortObjectID);
+				memoryAllocBasic_impl(gen, bn * t + 2, m_data.primarySortBucketIndex);
+				memoryAllocBasic_impl(gen, bn * t,     m_data.secondarySortBucketIndex);
+				memoryAllocBasic_impl(gen, bn,         m_data.secondarySortBucketIndexSum);
+				memoryAllocBasic_impl(gen, t,          m_data.secondarySortDistribution);
+				memoryAllocBasic_impl(gen, t,          m_data.secondarySortIndexArraySum);
+				// clang-format on
 			}
-			void initConstBuffers_impl() {
+
+			// called after buffers are claimed
+			void initBufferData_impl() {
+				m_data.sourcePSABase.data[0] = 0;
+				m_data.primarySortBucketIndex.data[0] = 0;
 				tx::distributePartitionsAligned(
 				    m_state.RadixBucketCount, m_context->threads.size(),
 				    tx::CacheLineCapacity<u32>,
@@ -851,7 +906,10 @@ private:
 			// ================ Construction Logic Implementation ================
 
 			void construct_impl() {
+				// init construction state
 				m_context->distor.reset();
+				m_data.primarySortBucketIndex.data[0] = 0;
+
 				constructSource_impl();
 				constructPrimarySort_impl();
 				constructSecondarySort_impl();
@@ -999,7 +1057,7 @@ private:
 						            m_data.primarySortBucket.data,
 						            m_data.secondarySortBucketIndex.data +
 						                i * m_state.RadixBucketCount,
-						            indexArray.data() });
+						            indexArray.data });
 						    begin += m_data.secondarySortDistribution.data[i];
 					    }
 				    });
@@ -1066,7 +1124,7 @@ private:
 						            m_data.primarySortObjectID.data,
 						            m_data.secondarySortBucketIndex.data +
 						                i * m_state.RadixBucketCount,
-						            destArray.data() });
+						            destArray.data });
 						    begin += m_data.secondarySortDistribution.data[i];
 					    }
 				    });
@@ -1074,13 +1132,13 @@ private:
 			// construct psa of index array
 			void constructSecondarySortIndexArray_impl() {
 				dispatchProcessAligned_impl(
-				    indexArray.size(), tx::CacheLineCapacity<u32>,
+				    indexArray.size, tx::CacheLineCapacity<u32>,
 				    [this](u32 begin, u32 end, u32 tIndex) {
 					    threadAssignFenced_impl<
 					        TaskGSMasterConstructSecondarySortIndexArraySum>(
 					        m_context->distor, m_context->threadStatusCounter,
 					        TaskGSMasterConstructSecondarySortIndexArraySum::Argument{
-					            indexArray.data() + begin, end - begin,
+					            indexArray.data + begin, end - begin,
 					            m_data.secondarySortIndexArraySum.data + tIndex });
 				    });
 				u32 acc = 0;
@@ -1090,13 +1148,13 @@ private:
 					m_data.secondarySortIndexArraySum.data[i] = old;
 				}
 				dispatchProcessAligned_impl(
-				    indexArray.size(), tx::CacheLineCapacity<u32>,
+				    indexArray.size, tx::CacheLineCapacity<u32>,
 				    [this](u32 begin, u32 end, u32 tIndex) {
 					    threadAssignFenced_impl<
 					        TaskGSMasterConstructSecondarySortIndexArrayPSA>(
 					        m_context->distor, m_context->threadStatusCounter,
 					        TaskGSMasterConstructSecondarySortIndexArrayPSA::Argument{
-					            indexArray.data() + begin, end - begin,
+					            indexArray.data + begin, end - begin,
 					            *(m_data.secondarySortIndexArraySum.data + tIndex) });
 				    });
 				indexArray.back() = m_data.sourceGridPos.count;
@@ -1149,13 +1207,20 @@ private:
 
 		public:
 			ChunkGrid_impl(MasterGrid_impl* master, Context_impl* context)
-			    : m_context(context), m_source(master) { init_impl(); }
+			    : m_context(context), m_source(master) { initState_impl(); }
 
 
 		public:
 			// ================ Public Interface ================
 
 			void update() { construct_impl(); }
+
+			void memoryInitBuffers(StaticArenaGenerator& generator) {
+				initBuffers_impl(generator);
+			}
+			void memoryInitBufferData() {
+				initBufferData_impl();
+			}
 
 			void assignBuffer(u8* buffer, u32 size) {
 				initAssign_impl(buffer, size);
@@ -1165,11 +1230,11 @@ private:
 			// ================ Interface Data ================
 
 			// mapping the offset of each chunk in chunk index array
-			std::vector<u32> offsetArray;
+			tx::BasicSpan<u32> offsetArray;
 			// the array of all index arrays of all chunks (arena)
 			// all indices are relative to their respective chunk root,
 			// which is found in master's index array.
-			std::vector<u16> indexArray;
+			tx::BasicSpan<u16> indexArray;
 
 		private:
 			// ================ Constants ================
@@ -1187,8 +1252,8 @@ private:
 			Context_impl* m_context = nullptr;
 
 			struct Source_impl {
-				MasterGrid_impl* master;
-				u32 chunkCount, chunkSize, threadCount;
+				MasterGrid_impl* master = nullptr;
+				u32 chunkCount = 0, chunkSize = 0, threadCount = 0;
 			} m_source;
 
 		private:
@@ -1235,7 +1300,7 @@ private:
 					u32 chunkCount = 0;
 				} state;
 			};
-			std::vector<ProcessorContext_impl> m_processorContextArray;
+			SBuffer<ProcessorContext_impl> m_processorContextArray;
 
 		private:
 			// ================ Helpers ================
@@ -1282,25 +1347,20 @@ private:
 			// ---------------- Init ----------------
 
 			// global, on init
-			void init_impl() {
+			void initState_impl() {
 				m_source.chunkCount = sq(m_context->MasterSideCellCount);
 				m_source.chunkSize = sq(m_context->ChunkSideCellCount);
 				m_source.threadCount = m_context->threads.size(); // thread n
-
-				// init primary buffers
-
-				offsetArray.resize(m_source.chunkCount);
-				std::fill(offsetArray.begin(), offsetArray.end(), tx::InvalidU32);
+			}
+			void initBuffers_impl(StaticArenaGenerator& gen) {
 				u32 maxPossibleActiveChunkCount = std::min(
 				    m_source.chunkCount, m_context->MaxEntityCount);
-				indexArray.resize(maxPossibleActiveChunkCount * m_source.chunkSize);
-				m_processorContextArray.resize(m_source.threadCount);
-
-				// init intermediate buffers
-
-				m_data.validPSA = SBuffer<u32>(m_source.threadCount);
-				m_data.validChunk = DBuffer<u32>(m_source.chunkCount);
-				m_data.processorMaxObject = SBuffer<u32>(m_source.threadCount);
+				memoryAllocBasic_impl(gen, m_source.chunkCount, offsetArray);
+				memoryAllocBasic_impl(gen, maxPossibleActiveChunkCount * m_source.chunkSize, indexArray);
+				memoryAllocBasic_impl(gen, m_source.threadCount, m_processorContextArray);
+			}
+			void initBufferData_impl() {
+				std::fill(offsetArray.begin(), offsetArray.end(), tx::InvalidU32);
 			}
 
 			// ---------------- Buffer Assignment ----------------
@@ -1309,26 +1369,49 @@ private:
 			void initAssign_impl(u8* buffer, u32 size) {
 				// all sizes are in unit of byte
 
+				// ---------------- Overflow Guard ----------------
+				// calculating the aggregate footprint of chunk grid
+				// hardcoded to the internal memory layout
+
+				u32 maxPossibleActiveChunkCount = std::min(
+				    m_source.chunkCount, m_context->MaxEntityCount);
+				u32 intermediateFootprint =
+				    (m_source.threadCount * 2 + maxPossibleActiveChunkCount) * sizeof(u32);
+
 				u32 chunkObjectCount =
 				    CellMaxObjectCount * sq(m_context->ChunkSideCellCount);
 				// calculating the footprint of one processor context
-				// must be constructed if adding a buffer to the processor context
+				// must be updated if adding a buffer to the processor context
 				u32 contextSize = chunkObjectCount * sizeof(u32) +
 				                  chunkObjectCount * sizeof(u16);
 				u32 contextFootprint = tx::nextAlign(contextSize, tx::CacheLineSize);
+				u32 contextAggregateFootprint = contextFootprint * m_source.threadCount;
+
+				u32 aggregateFootprint = intermediateFootprint + contextAggregateFootprint + tx::CacheLineSize;
+				if (aggregateFootprint > size) throw std::runtime_error(
+					"Aggregate footprint of ChunkGrid overflows reusable memory of MasterGrid.");
+
+				// ---------------- Intermediate Buffers ----------------
+				// for init construct
+
+				m_data.processorMaxObject = tx::consumeBuffer<u32>(buffer, size, m_source.threadCount);
+				m_data.validPSA = tx::consumeBuffer<u32>(buffer, size, m_source.threadCount);
+				m_data.validChunk = tx::consumeBuffer<u32>(buffer, size, maxPossibleActiveChunkCount);
+
+				// ---------------- Processor Context ----------------
+
 
 				// align buffer to cache line
 				u8* bufferAligned = tx::nextAlign(buffer, tx::CacheLineSize);
 				size -= static_cast<u32>(bufferAligned - buffer);
 				buffer = bufferAligned;
 
-				u32 contextAggregateFootprint = contextFootprint * m_source.threadCount;
 				DynamicArenaOverlay arena(buffer + contextAggregateFootprint,
 				                          size - contextAggregateFootprint);
 				for (u32 i = 0; i < m_source.threadCount; i++) {
 					initAssignProcessor_impl(
 					    m_processorContextArray[i],
-					    tx::consumeBuffer(buffer, contextFootprint), arena);
+					    impl::consumeBuffer(buffer, contextFootprint), arena);
 				}
 			}
 			// per processor, per buffer assignment
@@ -1337,10 +1420,10 @@ private:
 				u32 chunkObjectCount = CellMaxObjectCount * sq(m_context->ChunkSideCellCount);
 
 				context.data.resultDestBuffer.emplace(
-				    tx::consumeBuffer<u32>(buffer, chunkObjectCount),
+				    impl::consumeBuffer<u32>(buffer, chunkObjectCount),
 				    chunkObjectCount, arena.allocator<u32>());
 				context.data.sourceGridIndexBuffer.emplace(
-				    tx::consumeBuffer<u16>(buffer, chunkObjectCount),
+				    impl::consumeBuffer<u16>(buffer, chunkObjectCount),
 				    chunkObjectCount, arena.allocator<u16>());
 
 				// skiping resultIndex since it is dynamically allocated every
@@ -1366,7 +1449,7 @@ private:
 					        m_context->distor, m_context->threadStatusCounter,
 					        TaskGSChunkInitConstructCollectValidChunkCount::Argument{
 					            SmallChunkThreshold,
-					            m_source.master->indexArray.data() + begin,
+					            m_source.master->indexArray.data + begin,
 					            end - begin, m_data.validPSA.data + i });
 				    });
 				// psa
@@ -1384,7 +1467,7 @@ private:
 					        m_context->distor, m_context->threadStatusCounter,
 					        TaskGSChunkInitConstructCollectValidChunkConstruct::Argument{
 					            SmallChunkThreshold,
-					            m_source.master->indexArray.data() + begin,
+					            m_source.master->indexArray.data + begin,
 					            end - begin, begin,
 					            m_data.validChunk.data + m_data.validPSA.data[i] });
 				    });
@@ -1400,9 +1483,9 @@ private:
 					    threadAssignFenced_impl<TaskGSChunkInitConstructConstructMeta>(
 					        m_context->distor, m_context->threadStatusCounter,
 					        TaskGSChunkInitConstructConstructMeta::Argument{
-					            m_data.validChunk.data + begin, end - begin,
-					            begin * m_source.chunkSize, m_source.chunkSize,
-					            offsetArray.data(), m_data.processorMaxObject.data + i });
+					            m_data.validChunk.data + begin, m_source.master->indexArray.data,
+					            end - begin, begin * m_source.chunkSize, m_source.chunkSize,
+					            offsetArray.data, m_data.processorMaxObject.data + i });
 					    ProcessorContext_impl& context = m_processorContextArray[i];
 					    context.state.chunkSrc = m_data.validChunk.data + begin;
 					    context.state.chunkCount = end - begin;
@@ -1417,7 +1500,7 @@ private:
 			void initConstructProcessor_impl(u32 contextIndex, u32& indexBufferHead) {
 				ProcessorContext_impl& context = m_processorContextArray[contextIndex];
 				u32 maxObject = m_data.processorMaxObject.data[contextIndex]; // max object count
-				context.data.resultIndex.data = indexArray.data() + indexBufferHead;
+				context.data.resultIndex.data = indexArray.data + indexBufferHead;
 				context.data.resultIndex.size = m_source.chunkSize;
 				context.data.resultDest = context.data.resultDestBuffer->request(maxObject);
 				context.data.sourceGridIndex = context.data.sourceGridIndexBuffer->request(maxObject);
@@ -1472,7 +1555,7 @@ private:
 				constructChunkSecondaryIteration_impl(context);
 				std::copy(context.data.resultDest.data,
 				          context.data.resultDest.data + chunkSize(*context.state.chunkSrc),
-				          m_source.master->destArray.data() +
+				          m_source.master->destArray.data +
 				              chunkBegin(*context.state.chunkSrc));
 			}
 			/**
@@ -1527,53 +1610,21 @@ private:
 				u32 begin = chunkBegin(chunkIndex);
 				u32 size = chunkSize(chunkIndex);
 				for (u32 i = 0; i < size; i++) {
-					context.data.resultDest.data
-					    [context.data.resultIndex.data
-						     [context.data.sourceGridIndex.data[i]]++] =
-					    m_source.master->destArray[begin + i];
+					u32 gridIndex = context.data.sourceGridIndex.data[i];
+					u32 destIndex = context.data.resultIndex.data[gridIndex]++;
+					context.data.resultDest.data[destIndex] = m_source.master->destArray[begin + i];
 				}
 			}
-
-
-
-
 		} m_chunk;
-
-
-
-
-
-
-
-	private:
-		// ================ Local Helpers ================
-
-		template <class Func>
-		void dispatchProcess_impl(u32 size, Func&& f) {
-			threadDispatchProcess_impl(
-			    size, m_context.threadStatusCounter,
-			    m_context.threads.size(), std::forward<Func>(f));
-		}
-		template <class Func>
-		void dispatchProcessAligned_impl(u32 size, u32 align, Func&& f) {
-			threadDispatchProcessAligned_impl(
-			    size, m_context.threadStatusCounter,
-			    m_context.threads.size(), align, std::forward<Func>(f));
-		}
-
-	private:
 	} m_gs;
 
 private:
-	// ################ Grid System Bridging ################
-
 	void updateGS_impl() {
-		m_gs.update(std::span(
-		    m_data.pos.data(), m_data.pos.data() + m_state.objectCount));
+		m_gs.update(std::span(m_data.pos.data, m_state.objectCount));
 
 		m_state.objectCount = m_gs.objectCount();
-		m_data.pos.swap();
-		m_data.vel.swap();
+		m_data.pos = m_data.posBuffer.swap();
+		m_data.vel = m_data.velBuffer.swap();
 	}
 
 private:
@@ -1605,19 +1656,7 @@ private:
 	void update_impl(u32 substep) {
 		f32 dt = 1.0f / static_cast<f32>(substep);
 		while (substep--) {
-			// clang-format off
-			// rotation-2
-			//updateGravity_impl(tx::Origin);
-			//updateGravity_impl(vec2(-1.0f, -1.0f));
-			//updateGravity_impl(vec2(-1.0f,  1.0f));
-			//updateGravity_impl(vec2( 1.0f,  1.0f));
-			//updateGravity_impl(vec2( 1.0f, -1.0f));
-			// rotation
-			updateGravity_impl(vec2(-0.4f, -0.4f));
-			updateGravity_impl(vec2( 0.4f,  0.4f));
-			// basic
-			//updateGravity_impl(tx::Origin);
-			// clang-format on
+			updateGravity_impl(tx::Origin);
 			updateObject_impl(dt);
 
 			//checkGSValid_impl(); // DevNote: debug
@@ -1781,9 +1820,7 @@ private:
 
 	// ================ Update Gravity ================
 
-	void updateGravity_impl_bak() {
-		constexpr f32 eps2 = 0.05f * 0.05f; // Macro softening radius for 2.0x2.0 world
-
+	void updateGravity_impl_bak(vec2 point) {
 		for (u32 i = 0; i < m_state.objectCount; i++) {
 			vec2 v = point - m_data.pos[i]; // Vector pointing toward origin
 			f32 dist = length(v);
@@ -1791,7 +1828,7 @@ private:
 		}
 		////std::cout << counter << '\n';
 	}
-	void updateGravity_implo(vec2 point) {
+	void updateGravity_impl(vec2 point) {
 		for (u32 i = 0; i < m_state.objectCount; i++) {
 			vec2 nuv = tx::normalize(point - m_data.pos[i]);
 			m_data.acc[i] += nuv * m_config.Gravity;
@@ -1814,7 +1851,7 @@ private:
 	}
 };
 
-void Engine::TaskGSChunkProcessorWorker::Argument::operator()() {
+inline void Engine::TaskGSChunkProcessorWorker::Argument::operator()() {
 	static_cast<Engine::GridSystem_impl::ChunkGrid_impl*>(chunkPtr)
 	    ->constructChunkProcessProcessorWorker_impl(contextIndex);
 }

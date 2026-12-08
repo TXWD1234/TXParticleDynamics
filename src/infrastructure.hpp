@@ -566,7 +566,11 @@ public:
 		                    self.m_index + index, (i32)self.m_bufferCount),
 		                self.m_buffer.data, self.m_bufferSize);
 	}
-	void swap() { m_index = (m_index + 1) % m_bufferCount; }
+	template <class Self>
+	std::span<tx::const_propagate<Self, T>> swap(this Self&& self) {
+		self.m_index = (self.m_index + 1) % self.m_bufferCount;
+		return self.buffer();
+	}
 
 	template <class Self>
 	auto begin(this Self&& self) { return self.buffer().begin(); }
@@ -1225,7 +1229,7 @@ public:
 		}
 		template <class T>
 		std::span<T> claim() {
-			u32 size = querySize();
+			u32 size = querySize() * sizeof(T);
 			return std::span(static_cast<T*>(claim()), size);
 		}
 
@@ -1320,7 +1324,7 @@ public:
 	              u32 align = alignof(T)) {
 		m_spec.allocate<T>(count, align);
 		m_cbs.push_back([cb = std::move(callback)](void* ptr, u32 size) {
-			cb(static_cast<T*>(ptr), size);
+			cb(static_cast<T*>(ptr), size / sizeof(T));
 		});
 	}
 
