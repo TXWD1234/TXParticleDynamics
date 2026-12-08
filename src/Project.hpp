@@ -91,8 +91,11 @@ public:
 
 	// default to clock-wise. set magnitude to negative for counter-clockwise
 	void applyRotationalForce(f32 magnitude, vec2 center = tx::Origin) {
-		for (u32 i = 0; i < m_state.objectCount; i++)
-			applyVel_impl(i, tx::rightPerp(tx::normalize(center - m_data.pos[i])) * magnitude);
+		for (u32 i = 0; i < m_state.objectCount; i++) {
+			vec2 diff = center - m_data.pos[i];
+			f32 dist = length(diff) + tx::epsilon;
+			applyVel_impl(i, tx::rightPerp(tx::normalize(diff, dist)) * (magnitude / std::pow(dist, 0.1f)));
+		}
 	}
 
 private:
@@ -970,7 +973,17 @@ private:
 	void update_impl(u32 substep) {
 		f32 dt = 1.0f / static_cast<f32>(substep);
 		while (substep--) {
-			updateGravity_impl();
+			// clang-format off
+			// rotation-2
+			//updateGravity_impl(tx::Origin);
+			//updateGravity_impl(vec2(-1.0f, -1.0f));
+			//updateGravity_impl(vec2(-1.0f,  1.0f));
+			//updateGravity_impl(vec2( 1.0f,  1.0f));
+			//updateGravity_impl(vec2( 1.0f, -1.0f));
+			// rotation
+			updateGravity_impl(vec2(-0.4f, -0.4f));
+			updateGravity_impl(vec2( 0.4f,  0.4f));
+			// clang-format on
 			updateObject_impl(dt);
 
 			//checkGSValid_impl(); // DevNote: debug
@@ -984,6 +997,12 @@ private:
 			//}
 			//std::cout << counter++ << "\t" << std::fixed << std::setprecision(7) << acc * 0.5f << '\n';
 		}
+		// custom black hole logic
+		//for (u32 i = 0; i < m_state.objectCount; i++) {
+		//	if (isColliding(tx::Origin, m_data.pos[i], 0.01f)) {
+		//		m_data.pos[i] = vec2(1024.0f, 1024.0f);
+		//	}
+		//}
 	}
 
 	// ================ Update Collision ================
@@ -1125,25 +1144,19 @@ private:
 
 	// ================ Update Gravity ================
 
-	void updateGravity_implo() {
+	void updateGravity_impl(vec2 point) {
 		constexpr f32 eps2 = 0.05f * 0.05f; // Macro softening radius for 2.0x2.0 world
 
 		for (u32 i = 0; i < m_state.objectCount; i++) {
-			vec2 v = -m_data.pos[i]; // Vector pointing toward origin
-			f32 dist2 = lengthsq(v);
-
-			// a = G * v / (dist^2 + eps^2)^(3/2)
-			f32 softened = dist2 + eps2;
-			f32 inv_denom = 1.0f / (softened * std::sqrt(softened));
-
-			// ACCUMULATE ACCELERATION. Notice: NO dt, and DO NOT touch pos!
-			m_data.acc[i] += v * (m_config.Gravity * inv_denom);
+			vec2 v = point - m_data.pos[i]; // Vector pointing toward origin
+			f32 dist = length(v);
+			m_data.acc[i] += v * (m_config.Gravity / std::sqrt(std::sqrt(dist)));
 		}
 		////std::cout << counter << '\n';
 	}
-	void updateGravity_impl() {
+	void updateGravity_implo(vec2 point) {
 		for (u32 i = 0; i < m_state.objectCount; i++) {
-			vec2 nuv = tx::normalize(-m_data.pos[i]);
+			vec2 nuv = tx::normalize(point - m_data.pos[i]);
 			m_data.acc[i] += nuv * m_config.Gravity;
 		}
 	}
