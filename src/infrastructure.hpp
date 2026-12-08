@@ -532,14 +532,14 @@ private:
 
 public:
 	struct Parameters {
+		// the expected count of sub buffers the aggregate buffer will be
+		// divided into
 		u32 bufferCount = 2;
 	};
 
 	AlternatingBufferOverlay() = default;
-	/// @param buffer the aggregate buffer assigned to this overlay
-	/// @param bufferSize the aggregate size of the provided buffer (in element)
-	/// @param bufferCount the expected count of sub buffers the aggregate
-	/// buffer will be divided into
+	/// @param aggregateBufferPtr the aggregate buffer assigned to this overlay
+	/// @param aggregateBufferSize the size of the provided buffer (in element)
 	///
 	/// If bufferSize / bufferCount is not an exact fit, the leftover memory
 	/// will simply be discarded. Such case should be avoided.
@@ -1386,6 +1386,38 @@ struct StaticArenaStorage {
 
 private:
 	StaticArenaStorage(T* d, u32 s) : data(d), size(s) {}
+};
+
+/**
+ * DevNote: Proposal: Use `typename C::value_type` instead of template template
+ */
+
+template <class T, template <class...> class Container>
+    requires(std::constructible_from<Container<T>, T*, u32> &&
+	         std::is_move_assignable_v<Container<T>>)
+struct StaticArenaConstructBasicContainer {
+	Container<T>* container;
+	StaticArenaConstructBasicContainer(Container<T>& container_)
+	    : container(&container_) {}
+	void operator()(T* ptr, u32 size) {
+		*container = Container<T>(ptr, size);
+	}
+};
+
+template <class T, template <class...> class Container>
+    requires(requires { typename Container<T>::Parameters; } &&
+	         std::constructible_from<
+                 Container<T>, T*, u32, typename Container<T>::Parameters> &&
+	         std::is_move_assignable_v<Container<T>>)
+struct StaticArenaConstructParameterizedContainer {
+	Container<T>* container;
+	typename Container<T>::Parameters param;
+	StaticArenaConstructParameterizedContainer(
+	    Container<T>& container_, typename Container<T>::Parameters param_)
+	    : container(&container_), param(param_) {}
+	void operator()(T* ptr, u32 size) {
+		*container = Container<T>(ptr, size, std::move(param));
+	}
 };
 
 // ################ Camera System ################
