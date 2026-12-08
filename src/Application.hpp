@@ -140,10 +140,10 @@ private:
 		engine->update();
 	}
 	void render() {
-		f32 a = 0.25656854249;
-		dbre->drawLine(vec2{ -1.0f, -1.0f }, vec2{ 1.0f, 1.0f });
-		dbre->drawLine(vec2{ -a, 0.0f }, vec2{ 0.0f, -a });
-		dbre->drawLine(vec2{ a, 0.0f }, vec2{ 0.0f, a });
+		//f32 a = 0.25656854249;
+		//dbre->drawLine(vec2{ -1.0f, -1.0f }, vec2{ 1.0f, 1.0f });
+		//dbre->drawLine(vec2{ -a, 0.0f }, vec2{ 0.0f, -a });
+		//dbre->drawLine(vec2{ a, 0.0f }, vec2{ 0.0f, a });
 
 		dbre->drawLine(vec2{ -1.0f, -1.0f }, vec2{ 1.0f, -1.0f });
 		dbre->drawLine(vec2{ -1.0f, -1.0f }, vec2{ -1.0f, 1.0f });
