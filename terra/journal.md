@@ -794,6 +794,10 @@ Therefore has commenced the development of Infrastructure: Dynamic Memory Managi
 This infrastructure includes the DynamicArenaOverlay and the SpillBuffer.
 Currently, the DyanmicArenaOverlay is not yet finished implementation, however had it's core logic complete. While the SpillBuffer is fully implemented.
 
+## 2026-12-07 23:52:07:<br>Category: Development Report<br>Topic: Completion of Week 7
+In this week, the grid system was refactored according to proposal \[P08\], \[P09\]. The refactor was targeted to increase the scale capacity of the simulation. *See detailed description in Grid System Refactor Overview.*
+The refactor was applied on branch `euler` and haven't been integrated yet, so the current demo is still from last week, with some minor modification.
+Some interesting new demos are also made in this week.
 
 TXParticleDynamics TODO:
 - Lua Test Suite - precision, object control
