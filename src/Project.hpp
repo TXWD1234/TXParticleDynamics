@@ -500,6 +500,22 @@ private:
 		}
 	};
 
+	template <class T>
+	struct TaskGSApplyDestArray {
+		struct Argument {
+			u32* index; // gs dest array; source index of each
+			T* src; // source root
+			T* dest; // dest head
+			u32 size;
+		};
+		template <class... Args>
+		void operator()(std::variant<Args...>& varg) {
+			Argument& arg = std::get<Argument>(varg);
+			for (u32 i = 0; i < arg.size; i++)
+				*arg.dest++ = *(arg.src + *arg.index++);
+		}
+	};
+
 	struct TaskFence {
 		struct Argument {
 			std::atomic<u32>* counter;
@@ -529,7 +545,9 @@ private:
 	    TaskGSChunkInitConstructCollectValidChunkCount,
 	    TaskGSChunkInitConstructCollectValidChunkConstruct,
 	    TaskGSChunkInitConstructConstructMeta,
-	    TaskGSChunkProcessorWorker>;
+	    TaskGSChunkProcessorWorker,
+
+	    TaskGSApplyDestArray<vec2>>;
 
 	template <class T>
 	using ThreadArgumentExtract_t = typename T::Argument;
@@ -710,7 +728,7 @@ private:
 		std::span<u32> index() {
 			return {};
 		}
-		u32 objectCount() { return {}; }
+		u32 objectCount() { return m_master.destArray.count; }
 
 
 		u32 aggregateSideCellCount() const { return m_context.AggregateSideCellCount; }
@@ -804,7 +822,7 @@ private:
 			// destination array, aligned to new position array sorted in grid
 			// order, mapped by master index array, storing source index from
 			// previous position array
-			SBuffer<u32> destArray;
+			DBuffer<u32> destArray;
 
 		public:
 			// ================ Meta Data ================
@@ -949,6 +967,7 @@ private:
 				m_data.sourceGridPos.count =
 				    m_data.sourcePSABase.data[m_data.sourcePSABase.size - 1];
 				m_data.sourceObjectID.count = m_data.sourceGridPos.count;
+				destArray.count = m_data.sourceGridPos.count;
 			}
 			void constructSourceCompose_impl() {
 				dispatchProcess_impl(
@@ -1619,12 +1638,32 @@ private:
 	} m_gs;
 
 private:
+	// ################ Grid System Integration ################
+
 	void updateGS_impl() {
 		m_gs.update(std::span(m_data.pos.data, m_state.objectCount));
-
 		m_state.objectCount = m_gs.objectCount();
+		updateGSApplyDestArray_impl();
+	}
+
+	void updateGSApplyDestArray_impl() {
+		updateGSApplyDestArrayBuffer_impl(m_data.posBuffer);
+		updateGSApplyDestArrayBuffer_impl(m_data.velBuffer);
 		m_data.pos = m_data.posBuffer.swap();
 		m_data.vel = m_data.velBuffer.swap();
+	}
+	template <class T>
+	void updateGSApplyDestArrayBuffer_impl(
+	    tx::AlternatingBufferOverlay<T>& buffer) {
+		dispatchProcess_impl(
+		    m_state.objectCount, [this, &buffer](u32 begin, u32 end) {
+			    threadAssignFenced_impl<TaskGSApplyDestArray<T>>(
+			        m_distor, m_state.threadStatusCounter.get(),
+			        typename TaskGSApplyDestArray<T>::Argument{
+			            m_gs.m_master.destArray.data + begin,
+			            buffer.buffer(0).data(),
+			            buffer.buffer(1).data() + begin, end - begin });
+		    });
 	}
 
 private:
