@@ -49,6 +49,7 @@ public:
 	      m_distor(m_threads),
 	      m_gs(param.MaxEntityCount, m_param.ObjectRadius,
 		       m_threads, m_state.threadStatusCounter.get()) {
+		stateInit_impl();
 		memoryInit_impl();
 	}
 
@@ -114,9 +115,28 @@ private:
 		u32 objectCount = 0;
 		std::unique_ptr<std::atomic<u32>> threadStatusCounter =
 		    std::make_unique<std::atomic<u32>>(0);
+
+		u32 sideChunkGroupCount = 0;
+		u32 chunkGroupSidelen = 0;
+
+		// cached constants
+		f32 ObjectDiameter;
+		f32 ObjectDiameter2;
 	} m_state;
 
 	EngineConfig m_config;
+
+private:
+	// ################ State Management ################
+
+	void stateInit_impl() {
+		m_state.sideChunkGroupCount =
+		    u32{ 1 } << std::bit_width(tx::nextPowTwo(m_threads.size() * 8) - 1) / 2;
+		m_state.chunkGroupSidelen = m_gs.masterSideCellCount() / m_state.sideChunkGroupCount;
+
+		m_state.ObjectDiameter = m_param.ObjectRadius * 2;
+		m_state.ObjectDiameter2 = tx::sq(m_param.ObjectRadius * 2);
+	}
 
 private:
 	// ################ Memory Management ################
@@ -1750,15 +1770,20 @@ private:
 		iterateGridCellNeighbor(
 		    gridPos, u8_constant<Mask>{}, [this, index, view](uvec2 other) {
 			    u32 oindex = tx::ZGridToIndex(other);
-			    for (u32 j = view.begin(oindex); j < view.end(oindex); j++) {
-				    for (u32 i = view.begin(index); i < view.end(index); i++) {
-					    if (isColliding(i, j)) solveCollision_impl(i, j);
-				    }
+			    for (u32 i = view.begin(oindex); i < view.end(oindex); i++) {
+				    // cache the pos and vel in local register to avoid extra
+				    // memory read
+				    vec2 pos = m_data.pos[i];
+				    vec2 vel = m_data.vel[i];
+				    for (u32 j = view.begin(index); j < view.end(index); j++)
+					    solveCollision_impl(pos, vel, j);
+				    m_data.pos[i] = pos;
+				    m_data.vel[i] = vel;
 			    }
 		    });
 		for (u32 j = view.begin(index); j < view.end(index); j++) {
 			for (u32 i = j + 1; i < view.end(index); i++) {
-				if (isColliding(i, j)) solveCollision_impl(i, j);
+				solveCollision_impl(i, j);
 			}
 		}
 	}
@@ -1779,15 +1804,19 @@ private:
 		}
 		updateCollisionGrid_impl<0>({ 0, n - 1 });
 	}
-	void applyCorrection_impl(u32 id, vec2 push) {
-		m_data.pos[id] += push;
-		m_data.vel[id] += push;
-	}
+
+private:
+	// ################ Core Physics ################
+
 	// Collision Solver, the core physics logic
-	void solveCollision_impl(u32 a, u32 b) {
+	void solveCollision_impl(vec2& pos, vec2& vel, u32 other) {
 		//std::cout << "collision ********************************************** ";
-		vec2 diff = m_data.pos[a] - m_data.pos[b];
-		f32 dist = tx::length(diff);
+		vec2 diff = pos - m_data.pos[other];
+		f32 dist2 = tx::lengthsq(diff);
+		// merged isColliding to avoid repeative computation of diff
+		if (dist2 >= m_state.ObjectDiameter2) return;
+
+		f32 dist = std::sqrt(dist2);
 		vec2 nuv = tx::normalize(diff, dist);
 
 		//vec2 relVel = m_data.vel[a] - m_data.vel[b]; // relative velocity
@@ -1800,10 +1829,10 @@ private:
 		f32 overlap = (m_param.ObjectRadius * 2 - dist) * 0.5f;
 		vec2 push = overlap * nuv;
 		// apply push apart
-		m_data.pos[a] += push;
-		m_data.vel[a] += push * m_config.CorrectionAlpha;
-		m_data.pos[b] -= push;
-		m_data.vel[b] -= push * m_config.CorrectionAlpha;
+		pos += push;
+		vel += push * m_config.CorrectionAlpha;
+		m_data.pos[other] -= push;
+		m_data.vel[other] -= push * m_config.CorrectionAlpha;
 
 		//std::cout << "RelVel After Overlap Correction: " << findVel_impl(a) - findVel_impl(b) << ' ';
 
