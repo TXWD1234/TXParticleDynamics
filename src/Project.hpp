@@ -1836,8 +1836,8 @@ private:
 		std::array<Neighbor, 1> right[C - 1]; // 1 inter-chunk neighbors
 		std::array<Neighbor, 4> bottomLeft;
 
-		u32 xComponent = tx::ZGridToComponentX(index);
-		u32 yComponent = tx::ZGridToComponentY(index);
+		u32 xComponent = tx::ZGridIndexComponentX(index);
+		u32 yComponent = tx::ZGridIndexComponentY(index);
 		u32 yComponentBottom = tx::ZGridIndexComponentSubY(index, 1u);
 		u32 xComponentLeft = tx::ZGridIndexComponentSubX(index, 1u);
 		u32 xComponentRight = tx::ZGridIndexComponentAddX(index, 1u);
@@ -1847,6 +1847,7 @@ private:
 		u32 leftIndex = xComponentLeft | yComponent;
 		u32 rightIndex = xComponentRight | yComponent;
 		u32 bottomLeftIndex = xComponentLeft | yComponentBottom;
+		u32 bottomRightIndex = xComponentRight | yComponentBottom;
 	}
 
 	// special case for esc chunk
@@ -1877,8 +1878,18 @@ private:
 		// - bottomLeft (topRight cell)
 		// - bottomRight (topLeft cell)
 
+		u32 xComponent = tx::ZGridIndexComponentX(index);
+		u32 yComponent = tx::ZGridIndexComponentY(index);
+		u32 yComponentBottom = tx::ZGridIndexComponentSubY(index, 1u);
+		u32 xComponentLeft = tx::ZGridIndexComponentSubX(index, 1u);
+		u32 xComponentRight = tx::ZGridIndexComponentAddX(index, 1u);
+
+		u32 bottomIndex = xComponent | yComponentBottom;
+		u32 leftIndex = xComponentLeft | yComponent;
+		u32 bottomLeftIndex = xComponentLeft | yComponentBottom;
+		u32 bottomRightIndex = xComponentRight | yComponentBottom;
+
 		// bottom
-		u32 bottomIndex = tx::ZGridToIndex(gridCellNeighbor<Bottom>(pos));
 		u32 bottomOffset = gs.chunk.offsetArray[bottomIndex];
 		if (bottomOffset == tx::InvalidU32) { // is esc
 			updateNeighborESC(bottomIndex);
@@ -1896,7 +1907,6 @@ private:
 		// you can tell I am being extremely sarcastic right now
 
 		// leftBottomCell (left)
-		u32 leftIndex = tx::ZGridToIndex(gridCellNeighbor<Left>(pos));
 		u32 leftOffset = gs.chunk.offsetArray[leftIndex];
 		if (leftOffset == tx::InvalidU32) { // is esc
 			updateNeighborESC(leftIndex);
@@ -1908,7 +1918,6 @@ private:
 		}
 
 		// bottomLeft
-		u32 bottomLeftIndex = tx::ZGridToIndex(gridCellNeighbor<BottomLeft>(pos));
 		u32 bottomLeftOffset = gs.chunk.offsetArray[bottomLeftIndex];
 		if (bottomLeftOffset == tx::InvalidU32) { // is esc
 			updateNeighborESC(bottomLeftIndex);
@@ -1919,7 +1928,6 @@ private:
 		}
 
 		// bottomRight
-		u32 bottomRightIndex = tx::ZGridToIndex(gridCellNeighbor<BottomRight>(pos));
 		u32 bottomRightOffset = gs.chunk.offsetArray[bottomRightIndex];
 		if (bottomRightOffset == tx::InvalidU32) { // is esc
 			updateNeighborESC(bottomRightIndex);
