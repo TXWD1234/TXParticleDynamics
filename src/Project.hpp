@@ -16,6 +16,7 @@
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
+#include <array>
 
 // ########################################
 // $$$$$$$$$$$$$$$$ Engine $$$$$$$$$$$$$$$$
@@ -47,8 +48,8 @@ public:
 	    : m_param(param),
 	      m_config(config), m_threads(param.ThreadCount),
 	      m_distor(m_threads),
-	      m_gs(param.MaxEntityCount, m_param.ObjectRadius,
-		       m_threads, m_state.threadStatusCounter.get()) {
+	      gs(param.MaxEntityCount, m_param.ObjectRadius,
+		     m_threads, m_state.threadStatusCounter.get()) {
 		stateInit_impl();
 		memoryInit_impl();
 	}
@@ -132,7 +133,7 @@ private:
 	void stateInit_impl() {
 		m_state.sideChunkGroupCount =
 		    u32{ 1 } << std::bit_width(tx::nextPowTwo(m_threads.size() * 8) - 1) / 2;
-		m_state.chunkGroupSidelen = m_gs.masterSideCellCount() / m_state.sideChunkGroupCount;
+		m_state.chunkGroupSidelen = gs.masterSideCellCount() / m_state.sideChunkGroupCount;
 
 		m_state.ObjectDiameter = m_param.ObjectRadius * 2;
 		m_state.ObjectDiameter2 = tx::sq(m_param.ObjectRadius * 2);
@@ -164,7 +165,7 @@ private:
 		m_arena.emplace(StaticArenaGenerator::generate(
 		    [this](StaticArenaGenerator& generator) {
 			    memoryInitBuffers_impl(generator);
-			    m_gs.memoryInitBuffers(generator);
+			    gs.memoryInitBuffers(generator);
 		    }));
 		memoryInitBufferData_impl();
 	}
@@ -178,7 +179,7 @@ private:
 	void memoryInitBufferData_impl() {
 		m_data.pos = m_data.posBuffer.buffer();
 		m_data.vel = m_data.velBuffer.buffer();
-		m_gs.memoryInitBufferData();
+		gs.memoryInitBufferData();
 	}
 
 private:
@@ -536,6 +537,20 @@ private:
 		}
 	};
 
+	struct TaskCUProcessChunkGroup {
+		struct Argument {
+			void operator()();
+
+			void* chunkPtr; // chunk grid object
+			u32 contextIndex;
+		};
+		template <class... Args>
+		void operator()(std::variant<Args...>& varg) {
+			Argument& arg = std::get<Argument>(varg);
+			arg();
+		}
+	};
+
 	struct TaskFence {
 		struct Argument {
 			std::atomic<u32>* counter;
@@ -598,8 +613,8 @@ private:
 
 	template <class Func>
 	static void threadRunFencedProcess_impl(std::atomic<u32>* counter,
-	                                        u32 threadCount, Func&& f) {
-		counter->store(threadCount, std::memory_order_release);
+	                                        u32 fenceCount, Func&& f) {
+		counter->store(fenceCount, std::memory_order_release);
 		f();
 		u32 count = counter->load(std::memory_order_acquire);
 		while (count != 0) {
@@ -692,18 +707,18 @@ private:
 			          u32 aggregateSideCellCount =
 			              lastPowTwo(static_cast<u32>(std::ceil(1.0 / ObjectRadius)));
 			          u32 exponent = std::bit_width(aggregateSideCellCount);
-			          u32 cutoff = findMasterChunkRatioCutoff_impl(exponent);
+			          u32 masterExp = findMasterExponent_impl(exponent);
 			          return Context_impl(
 			              threads, Distributor(threads), counter,
 			              aggregateSideCellCount,
-			              u32{ 1 } << cutoff,
-			              u32{ 1 } << (exponent - cutoff),
+			              u32{ 1 } << masterExp,
+			              u32{ 1 } << (exponent - masterExp),
 			              MaxEntityCount);
 		          }()),
-		      m_master(&m_context),
-		      m_chunk(&m_master, &m_context) {}
+		      master(&m_context),
+		      chunk(&master, &m_context) {}
 
-		u32 findMasterChunkRatioCutoff_impl(u32 exponent) {
+		u32 findMasterExponent_impl(u32 exponent) {
 			// The range of the grid is deliberately hard bounded, because
 			// anything higher then 2^16 is utterly impossible in this
 			// architecture, bounded by hardware bandwidth.
@@ -738,18 +753,7 @@ private:
 	public:
 		// ================ Public Accessor ================
 
-		template <class T>
-		tx::PackedPartedView<T> view(T* ptr) {
-			return {};
-		}
-		tx::PackedPartedMetaView metaView() {
-			return {};
-		}
-		std::span<u32> index() {
-			return {};
-		}
-		u32 objectCount() { return m_master.destArray.count; }
-
+		u32 objectCount() { return master.destArray.count; }
 
 		u32 aggregateSideCellCount() const { return m_context.AggregateSideCellCount; }
 		u32 masterSideCellCount() const { return m_context.MasterSideCellCount; }
@@ -759,19 +763,19 @@ private:
 		// ================ Public Interface ================
 
 		void update(std::span<const vec2> posBuffer) {
-			m_master.update(posBuffer);
+			master.update(posBuffer);
 		}
 
 		void memoryInitBuffers(StaticArenaGenerator& generator) {
-			m_master.memoryInitBuffers(generator);
-			m_chunk.memoryInitBuffers(generator);
+			master.memoryInitBuffers(generator);
+			chunk.memoryInitBuffers(generator);
 		}
 		void memoryInitBufferData() {
-			m_master.memoryInitBufferData();
-			m_chunk.memoryInitBufferData();
-			m_chunk.assignBuffer(
-			    m_master.memoryProvideReusableBuffer(),
-			    m_master.memoryProvideReusableBufferSize());
+			master.memoryInitBufferData();
+			chunk.memoryInitBufferData();
+			chunk.assignBuffer(
+			    master.memoryProvideReusableBuffer(),
+			    master.memoryProvideReusableBufferSize());
 		}
 
 	private:
@@ -1198,7 +1202,7 @@ private:
 				    });
 				indexArray.back() = m_data.sourceGridPos.count;
 			}
-		} m_master;
+		} master;
 
 	private:
 		// ================ Chunk Grid ================
@@ -1269,6 +1273,7 @@ private:
 			// ================ Interface Data ================
 
 			// mapping the offset of each chunk in chunk index array
+			// aligned with master's index array
 			tx::BasicSpan<u32> offsetArray;
 			// the array of all index arrays of all chunks (arena)
 			// all indices are relative to their respective chunk root,
@@ -1654,15 +1659,15 @@ private:
 					context.data.resultDest.data[destIndex] = m_source.master->destArray[begin + i];
 				}
 			}
-		} m_chunk;
-	} m_gs;
+		} chunk;
+	} gs;
 
 private:
 	// ################ Grid System Integration ################
 
 	void updateGS_impl() {
-		m_gs.update(std::span(m_data.pos.data, m_state.objectCount));
-		m_state.objectCount = m_gs.objectCount();
+		gs.update(std::span(m_data.pos.data, m_state.objectCount));
+		m_state.objectCount = gs.objectCount();
 		updateGSApplyDestArray_impl();
 	}
 
@@ -1680,7 +1685,7 @@ private:
 			    threadAssignFenced_impl<TaskGSApplyDestArray<T>>(
 			        m_distor, m_state.threadStatusCounter.get(),
 			        typename TaskGSApplyDestArray<T>::Argument{
-			            m_gs.m_master.destArray.data + begin,
+			            gs.master.destArray.data + begin,
 			            buffer.buffer(0).data(),
 			            buffer.buffer(1).data() + begin, end - begin });
 		    });
@@ -1710,6 +1715,258 @@ private:
 	// }
 
 private:
+	// ################ Collision Update ################
+
+	// ================ Implementation Utility ================
+
+	enum GridCellNeighbor : u8 {
+		// clang-format off
+		BottomRight = 1 << 0,
+		Bottom      = 1 << 1,
+		BottomLeft  = 1 << 2,
+		Left        = 1 << 3,
+		All = BottomRight | Bottom | BottomLeft | Left
+		// clang-format on
+	};
+	enum class GridCellType : u8 {
+		Interior,
+		Bottom,
+		Left,
+		Right,
+		BottomLeft
+	};
+	template <u8 V>
+	using u8_constant = std::integral_constant<u8, V>;
+
+	template <GridCellNeighbor Mask>
+	static uvec2 gridCellNeighbor(uvec2 pos) {
+		// clang-format off
+		if constexpr (Mask == BottomRight) return uvec2{ pos.x + 1, pos.y - 1 };
+		if constexpr (Mask == Bottom)      return uvec2{ pos.x,     pos.y - 1 };
+		if constexpr (Mask == BottomLeft)  return uvec2{ pos.x - 1, pos.y - 1 };
+		if constexpr (Mask == Left)        return uvec2{ pos.x - 1, pos.y     };
+		// clang-format on
+	}
+
+	template <u8 Mask, class Func>
+	static void iterateGridCellNeighbor(
+	    uvec2 pos, u8_constant<Mask>, Func&& f) {
+		// clang-format off
+		if constexpr (Mask & BottomRight) f(gridCellNeighbor<GridCellNeighbor::BottomRight>(pos));
+		if constexpr (Mask & Bottom)      f(gridCellNeighbor<GridCellNeighbor::Bottom     >(pos));
+		if constexpr (Mask & BottomLeft)  f(gridCellNeighbor<GridCellNeighbor::BottomLeft >(pos));
+		if constexpr (Mask & Left)        f(gridCellNeighbor<GridCellNeighbor::Left       >(pos));
+		// clang-format on
+	}
+
+
+	// ================ Central Dispatch ================
+	/**
+	 * --- Chunk Group ---
+	 * Each thread process a square group of chunks, which is consecutive in
+	 * morton order, and have side length strictly of power of 2.
+	 * 
+	 * --- Color Group ---
+	 * There are 4 Chunk Groups in one Color Group. Thoughout the aggregate
+	 * collision update update process, 4 passes though the color groups are
+	 * performed. Each pass, formally known as Color Pass, distribute one chunk
+	 * group from each color group to all threads.
+	 */
+
+	void updateCollision_impl() {
+		u32 sideColorGroupCount = m_state.sideChunkGroupCount / 2;
+		u32 colorGroupSidelen = m_state.chunkGroupSidelen * 2;
+	}
+
+
+
+	// ================ Chunk Group Processing ================
+
+	/// @param index the index in m_gs.master.indexArray of the chunk group
+	void updateCollisionProcessChunkGroup_impl(u32 index) {
+	}
+
+	// ---------------- Recursive Descent ----------------
+
+
+
+	// ================ Chunk Update ================
+
+	// DenNote: maybe pass pos all the way down?
+	/// @param index the index in the chunk.offsetArray of the chunk
+	///              This index is the morton code in master.indexArray
+	void updateCollisionChunk_impl(u32 index) {
+		u32 chunkOffset = gs.chunk.offsetArray[index];
+		if (chunkOffset == tx::InvalidU32)
+			updateCollisionChunkESC_impl(index);
+		else
+			updateCollisionChunkStandard_impl(index, chunkOffset);
+	}
+
+	// normal chunk
+	/// @param chunkOffset the offset of the index array of the chunk in
+	/// chunk.indexArray
+	/**
+	 * Using plain row-major scaning since the chunk is small enough to be
+	 * entirely in the cache, then memory access pattern does not matter, and
+	 * the simplicity benefit of edge checking logic is more prefered.
+	 */
+	void updateCollisionChunkStandard_impl(u32 index, u32 chunkOffset) {
+		u32 chunkSidelen = gs.chunkSideCellCount();
+		u16* chunk = gs.chunk.indexArray.data + chunkOffset;
+		u32 chunkBase = gs.master.indexArray[index];
+		uvec2 pos = tx::ZGridToPos(index);
+
+		// ---------------- Gather Inter-Chunk Information ----------------
+		// data structure: each array stores the neighors each respective edge
+		// needs to process.
+		struct Neighbor {
+			// a range directly in position array
+			u32 begin, end;
+		};
+		/**
+		 * The size of each array is determinded relative to the theoretical
+		 * maximum of chunk side length C, constrained by hardware memory
+		 * limitation.
+		 * C = 2 ^ (16 - 10) = 64
+		 */
+		static constexpr u32 C = 64;
+		std::array<Neighbor, 3> bottom[C - 1]; // 3 inter-chunk neighbors
+		std::array<Neighbor, 2> left[C - 1]; // 2 inter-chunk neighbors
+		std::array<Neighbor, 1> right[C - 1]; // 1 inter-chunk neighbors
+		std::array<Neighbor, 4> bottomLeft;
+
+		u32 xComponent = tx::ZGridToComponentX(index);
+		u32 yComponent = tx::ZGridToComponentY(index);
+		u32 yComponentBottom = tx::ZGridIndexComponentSubY(index, 1u);
+		u32 xComponentLeft = tx::ZGridIndexComponentSubX(index, 1u);
+		u32 xComponentRight = tx::ZGridIndexComponentAddX(index, 1u);
+
+		// bottom
+		u32 bottomIndex = xComponent | yComponentBottom;
+		u32 leftIndex = xComponentLeft | yComponent;
+		u32 rightIndex = xComponentRight | yComponent;
+		u32 bottomLeftIndex = xComponentLeft | yComponentBottom;
+	}
+
+	// special case for esc chunk
+	void updateCollisionChunkESC_impl(u32 index) {
+		u32 begin = gs.master.indexArray[index];
+		u32 end = gs.master.indexArray[index + 1];
+		if (begin == end) return;
+		uvec2 pos = tx::ZGridToPos(index);
+		u32 chunkSidelen = gs.chunkSideCellCount();
+
+		auto updateNeighbor = [this, begin, end](
+		                          u16* chunk, u32 chunkBase, u32 index) {
+			updateCollisionCellNeighbor_impl(
+			    begin, end,
+			    chunkBase + chunk[index],
+			    chunkBase + chunk[index + 1]);
+		};
+		auto updateNeighborESC = [this, begin, end](u32 index) {
+			updateCollisionCellNeighbor_impl(
+			    begin, end,
+			    gs.master.indexArray[index],
+			    gs.master.indexArray[index + 1]);
+		};
+
+		// neighbors:
+		// - bottom (top strip)
+		// - leftButtomCell (bottomRight cell)
+		// - bottomLeft (topRight cell)
+		// - bottomRight (topLeft cell)
+
+		// bottom
+		u32 bottomIndex = tx::ZGridToIndex(gridCellNeighbor<Bottom>(pos));
+		u32 bottomOffset = gs.chunk.offsetArray[bottomIndex];
+		if (bottomOffset == tx::InvalidU32) { // is esc
+			updateNeighborESC(bottomIndex);
+		} else {
+			u16* chunk = gs.chunk.indexArray.data + bottomOffset;
+			u32 chunkBase = gs.master.indexArray[bottomIndex];
+			for (uvec2 neighbor{ 0, chunkSidelen - 1 };
+			     neighbor.x < chunkSidelen; neighbor.x++) {
+				updateNeighbor(chunk, chunkBase, tx::ZGridToIndex(neighbor));
+			}
+		}
+
+		// only 3 more to go!
+		// this is so much fun yay!!!
+		// you can tell I am being extremely sarcastic right now
+
+		// leftBottomCell (left)
+		u32 leftIndex = tx::ZGridToIndex(gridCellNeighbor<Left>(pos));
+		u32 leftOffset = gs.chunk.offsetArray[leftIndex];
+		if (leftOffset == tx::InvalidU32) { // is esc
+			updateNeighborESC(leftIndex);
+		} else {
+			u16* chunk = gs.chunk.indexArray.data + leftOffset;
+			u32 chunkBase = gs.master.indexArray[leftIndex];
+			updateNeighbor(chunk, chunkBase,
+			               tx::ZGridToIndex(uvec2{ chunkSidelen - 1, 0 }));
+		}
+
+		// bottomLeft
+		u32 bottomLeftIndex = tx::ZGridToIndex(gridCellNeighbor<BottomLeft>(pos));
+		u32 bottomLeftOffset = gs.chunk.offsetArray[bottomLeftIndex];
+		if (bottomLeftOffset == tx::InvalidU32) { // is esc
+			updateNeighborESC(bottomLeftIndex);
+		} else {
+			u16* chunk = gs.chunk.indexArray.data + bottomLeftOffset;
+			u32 chunkBase = gs.master.indexArray[bottomLeftIndex];
+			updateNeighbor(chunk, chunkBase, sq(chunkSidelen) - 1);
+		}
+
+		// bottomRight
+		u32 bottomRightIndex = tx::ZGridToIndex(gridCellNeighbor<BottomRight>(pos));
+		u32 bottomRightOffset = gs.chunk.offsetArray[bottomRightIndex];
+		if (bottomRightOffset == tx::InvalidU32) { // is esc
+			updateNeighborESC(bottomRightIndex);
+		} else {
+			u16* chunk = gs.chunk.indexArray.data + bottomRightOffset;
+			u32 chunkBase = gs.master.indexArray[bottomRightIndex];
+			updateNeighbor(chunk, chunkBase,
+			               tx::ZGridToIndex(uvec2{ 0, chunkSidelen - 1 }));
+		}
+
+		// finally intra-cell check
+		updateCollisionCellSelf_impl(begin, end);
+	}
+
+
+	// ================ Cell Update ================
+	// cell update
+
+	void updateCollisionCellSelf_impl(u32 begin, u32 end) {
+		for (u32 i = begin; i < end; i++) {
+			vec2 pos = m_data.pos[i];
+			vec2 vel = m_data.vel[i];
+			for (u32 j = i + 1; j < end; j++)
+				solveCollision_impl(pos, vel, j);
+			m_data.pos[i] = pos;
+			m_data.vel[i] = vel;
+		}
+	}
+
+	/// @param view index array view of chunk
+	void updateCollisionCellNeighbor_impl(
+	    u32 cellBegin, u32 cellEnd, u32 neighborBegin, u32 neighborEnd) {
+		for (u32 i = cellBegin; i < cellEnd; i++) {
+			// cache the pos and vel in local register to avoid extra
+			// memory read
+			vec2 pos = m_data.pos[i];
+			vec2 vel = m_data.vel[i];
+			for (u32 j = neighborBegin; j < neighborEnd; j++)
+				solveCollision_impl(pos, vel, j);
+			m_data.pos[i] = pos;
+			m_data.vel[i] = vel;
+		}
+	}
+
+
+
+private:
 	// ################ Logic Implementation ################
 
 	void update_impl(u32 substep) {
@@ -1737,35 +1994,12 @@ private:
 		//}
 	}
 
-	// ================ Update Collision ================
-
-	enum GridCellNeighbor : u8 {
-		// clang-format off
-		Left     = 1 << 0,
-		TopLeft  = 1 << 1,
-		Top      = 1 << 2,
-		TopRight = 1 << 3,
-		All = Left | TopLeft | Top | TopRight
-		// clang-format on
-	};
-	template <u8 V>
-	using u8_constant = std::integral_constant<u8, V>;
-
-	template <u8 Mask, typename Func>
-	inline void iterateGridCellNeighbor(
-	    uvec2 pos, u8_constant<Mask>, Func&& f) {
-		// clang-format off
-		if constexpr (Mask & Left)     f(uvec2{ pos.x - 1, pos.y     });
-		if constexpr (Mask & TopLeft)  f(uvec2{ pos.x - 1, pos.y + 1 });
-		if constexpr (Mask & Top)      f(uvec2{ pos.x,     pos.y + 1 });
-		if constexpr (Mask & TopRight) f(uvec2{ pos.x + 1, pos.y + 1 });
-		// clang-format on
-	}
+	// ================ Collision Update ================
 
 	template <u8 Mask>
 	void updateCollisionGrid_impl(uvec2 gridPos) {
 		u32 index = tx::ZGridToIndex(gridPos);
-		tx::PackedPartedMetaView view = m_gs.metaView();
+		tx::PackedPartedMetaView view = gs.metaView();
 		//if (view.empty(index)) return; // DevNote: benchmark
 		iterateGridCellNeighbor(
 		    gridPos, u8_constant<Mask>{}, [this, index, view](uvec2 other) {
@@ -1789,7 +2023,7 @@ private:
 	}
 
 	void updateCollision_impl() {
-		const u32 n = m_gs.aggregateSideCellCount();
+		const u32 n = gs.aggregateSideCellCount();
 		for (u32 x = 1; x < n - 1; x++)
 			for (u32 y = 0; y < n - 1; y++)
 				updateCollisionGrid_impl<GridCellNeighbor::All>({ x, y });
@@ -1927,19 +2161,22 @@ inline void Engine::TaskGSChunkProcessorWorker::Argument::operator()() {
 } // namespace tx::ParticleDynamics
 
 /**
- * TODO:
+ * Proposals:
  * - [P02] Ensure all buffer's Cache line alignment
  * - [P03] Arena and huge page
  * - [P04] Parallelize meta construction
  * - [P05] Branchless TaskGSConstructSourceCompose / AVX-512 vpcompressd
- * - [I01] Align invalid object with cache line - begin offset
+ * - [I01] (defeated) Align invalid object with cache line - begin offset
  * Grid System:
  * - [P01] (adopted) instead of making a grid system array, rearrange the position array
  *   directly. Effectively sorting the position buffer.
- * - [P06] polar coordinate grid system - a circle range
+ * - [P06] (defeated) polar coordinate grid system - a circle range
  * - [P07] cell-local position to increase floating point accuracy
  * - [P08] (adopted) 2-level recursive grid for bigger coverage while mitigating cache explosion
  * - [P09] (adopted) Replace immediate sorter callback with a source index array and
  *         expose it directly to allow per buffer copy
- * - [P10] Reuse buffers from master grid in chunk grid
+ * - [P10] (adopted) Reuse buffers from master grid in chunk grid
+ * Collision Update:
+ * - [P11] In chunk level, perform cell self solving with morton order first,
+ *         then do neighbors, thus loading the entire chunk into cache linearly
  */

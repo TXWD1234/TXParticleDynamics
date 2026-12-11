@@ -799,6 +799,25 @@ In this week, the grid system was refactored according to proposal \[P08\], \[P0
 The refactor was applied on branch `euler` and haven't been integrated yet, so the current demo is still from last week, with some minor modification.
 Some interesting new demos are also made in this week.
 
+## 2026-12-09 13:44:09:<br>Category: Research Report<br>Topic: Theory-crafting Collision Update
+Since collision solving must be spatially uniform, threads cannot just be distributed across all chunks blindly. *So this is when we need to use the task queue pattern that my infrastructure was designed for; until now it has been a flat pass for the grid sytem.*
+To avoid race condition, adjacent grids cannot be updated simultaneously, that includes diagonal. And according to the square nature of the grid system, a 4 chunk update group system is the obvious solution. In detail, that is 4 chunks where one of them is pushed into task queue, and then after all of the chunk groups had been pushed in the task queue, another one chunk from each chunk group is pushed to the end of the task queue.
+And for implementation simplicity, collision solving is going to operate on chunks instead of aggregate cells, since the latter does not have any performance benefit but increases complexity massively.
+For my further optimization idea, we need to establish a theory: **The aggregate chunk each thread process at once should be maximized for ideal performance.** The reason for that is **context switch**. Although switching between metadata and dispatching tasks is rather negligible thanks to my mighty infrastructure, the cost of switching to a cold cache line and spend a few cache misses at the start of the process is the more significant cost.
+On that note, it is also not ideal to have the size of chunk groups being too big, since then threads will be unevenly distributed and risk of the threads wraping around and thus race condition will be increased. *Although locks between chunk group passes can prevent race condition, the situation at the end where some threads are working and others are just waiting is still inefficient*.
+So now the question is, what is the ideal number of chunk groups in total?
+
+The next thing to determine is how to treat the edge cases:
+- chunk edge cells
+- chunk group edge chunks
+- world edge chunk groups
+What I am thinking is a dedicated function for each world edge, hard coded instead of dynamically branched.
+Another question: update edge first or last?
+
+
+
+
+
 TXParticleDynamics TODO:
 - Lua Test Suite - precision, object control
   - Investigate energy accumulation casued by substep decrement
