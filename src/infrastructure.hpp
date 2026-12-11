@@ -355,6 +355,8 @@ private:
  */
 } // namespace tx
 
+// ================ PDEP Adaptation Layer ================
+
 #if defined(__BMI2__)
 namespace tx {
 constexpr bool PDEP_Available = true;
@@ -369,13 +371,13 @@ constexpr bool PDEP_Available = false;
 
 namespace tx {
 namespace intrin {
-inline u32 pdep_u32(u32 x, u32 y) {
+constexpr u32 pdep_u32(u32 x, u32 y) {
 #ifdef MACRO_PDEP_Available
 	return _pdep_u32(x, y);
 #endif
 	return 0;
 }
-inline u32 pext_u32(u32 x, u32 y) {
+constexpr u32 pext_u32(u32 x, u32 y) {
 #ifdef MACRO_PDEP_Available
 	return _pext_u32(x, y);
 #endif
@@ -383,38 +385,117 @@ inline u32 pext_u32(u32 x, u32 y) {
 }
 } // namespace intrin
 
-inline u32 ZGridToIndex(uvec2 pos) {
-	if constexpr (PDEP_Available)
-		return intrin::pdep_u32(pos.x, 0x55555555) |
-		       intrin::pdep_u32(pos.y, 0xAAAAAAAA);
-	else {
-		auto spread = [](u16 val) -> u32 {
-			u32 v = val;
-			v = (v | (v << 8)) & 0x00FF00FF;
-			v = (v | (v << 4)) & 0x0F0F0F0F;
-			v = (v | (v << 2)) & 0x33333333;
-			v = (v | (v << 1)) & 0x55555555;
-			return v;
-		};
-		return spread(pos.x) | (spread(pos.y) << 1);
-	}
+// ================ Core Encoding/Decoding ================
+
+inline constexpr u32 ZGridMaskX = 0x55555555; // 0101...
+inline constexpr u32 ZGridMaskY = 0xAAAAAAAA; // 1010...
+
+namespace impl {
+constexpr u32 ZGridToComponentBit(u16 scalar) {
+	u32 v = scalar;
+	v = (v | (v << 8)) & 0x00FF00FF;
+	v = (v | (v << 4)) & 0x0F0F0F0F;
+	v = (v | (v << 2)) & 0x33333333;
+	v = (v | (v << 1)) & 0x55555555;
+	return v;
 }
-inline uvec2 ZGridToPos(u32 index) {
-	if constexpr (PDEP_Available)
-		return { intrin::pext_u32(index, 0x55555555),
-		         intrin::pext_u32(index, 0xAAAAAAAA) };
-	else {
-		auto compact = [](u32 v) -> u16 {
-			v &= 0x55555555;
-			v = (v ^ (v >> 1)) & 0x33333333;
-			v = (v ^ (v >> 2)) & 0x0F0F0F0F;
-			v = (v ^ (v >> 4)) & 0x00FF00FF;
-			v = (v ^ (v >> 8)) & 0x0000FFFF;
-			return static_cast<u16>(v);
-		};
-		return { compact(index), compact(index >> 1) };
+/// @param index ZGrid index
+/// @return masked component
+template <u32 Mask>
+constexpr u32 ZGridIndexComponent(u32 index) {
+	return index & Mask;
+}
+/// @param index ZGrid index
+/// @param add masked component
+/// @return masked component
+template <u32 Mask>
+constexpr u32 ZGridIndexComponentAdd(u32 index, u32 add) {
+	return ((index | ~Mask) + add) & Mask;
+}
+/// @param index ZGrid index
+/// @param sub masked component
+/// @return masked component
+template <u32 Mask>
+constexpr u32 ZGridIndexComponentSub(u32 index, u32 sub) {
+	return ((index & Mask) - sub) & Mask;
+}
+/// @param index ZGrid index
+/// @param component masked component
+/// @return ZGrid index
+template <u32 Mask>
+constexpr u32 ZGridIndexComponentApply(u32 index, u32 component) {
+	return (index & ~Mask) | component;
+}
+} // namespace impl
+
+
+// spread scalar to the deliated (encoded with 0 on the other axis) component
+constexpr u32 ZGridToComponentX(u16 x) {
+	if constexpr (PDEP_Available) {
+		if !consteval { return intrin::pdep_u32(x, ZGridMaskX); }
 	}
-} // namespace tx
+	return impl::ZGridToComponentBit(x);
+}
+// spread scalar to the deliated (encoded with 0 on the other axis) component
+constexpr u32 ZGridToComponentY(u16 y) {
+	if constexpr (PDEP_Available) {
+		if !consteval { return intrin::pdep_u32(y, ZGridMaskY); }
+	}
+	return impl::ZGridToComponentBit(y) << 1;
+}
+
+constexpr u32 ZGridToIndex(uvec2 pos) {
+	return ZGridToComponentX(pos.x) | ZGridToComponentY(pos.y);
+}
+constexpr uvec2 ZGridToPos(u32 index) {
+	if constexpr (PDEP_Available)
+		if !consteval { return { intrin::pext_u32(index, ZGridMaskX),
+		                         intrin::pext_u32(index, ZGridMaskY) }; }
+	auto compact = [](u32 v) -> u16 {
+		v &= 0x55555555;
+		v = (v ^ (v >> 1)) & 0x33333333;
+		v = (v ^ (v >> 2)) & 0x0F0F0F0F;
+		v = (v ^ (v >> 4)) & 0x00FF00FF;
+		v = (v ^ (v >> 8)) & 0x0000FFFF;
+		return static_cast<u16>(v);
+	};
+	return { compact(index), compact(index >> 1) };
+}
+
+// ================ Index Level Arithmetic ================
+/**
+ * The goal of index level arithmetic is to eliminate the index -> pos -> index
+ * round trip when doing operation with an encoded ZGrid index.
+ */
+
+
+constexpr u32 ZGridIndexComponentX(u32 index) {
+	return impl::ZGridIndexComponent<ZGridMaskX>(index);
+}
+constexpr u32 ZGridIndexComponentY(u32 index) {
+	return impl::ZGridIndexComponent<ZGridMaskY>(index);
+}
+constexpr u32 ZGridIndexComponentAddX(u32 index, u32 add) {
+	return impl::ZGridIndexComponentAdd<ZGridMaskX>(index, add);
+}
+constexpr u32 ZGridIndexComponentAddY(u32 index, u32 add) {
+	return impl::ZGridIndexComponentAdd<ZGridMaskY>(index, add);
+}
+constexpr u32 ZGridIndexComponentSubX(u32 index, u32 sub) {
+	return impl::ZGridIndexComponentSub<ZGridMaskX>(index, sub);
+}
+constexpr u32 ZGridIndexComponentSubY(u32 index, u32 sub) {
+	return impl::ZGridIndexComponentSub<ZGridMaskY>(index, sub);
+}
+constexpr u32 ZGridIndexComponentApplyX(u32 index, u32 x) {
+	return impl::ZGridIndexComponentApply<ZGridMaskX>(index, x);
+}
+constexpr u32 ZGridIndexComponentApplyY(u32 index, u32 y) {
+	return impl::ZGridIndexComponentApply<ZGridMaskY>(index, y);
+}
+
+
+
 
 // ################ PackedPartedView ################
 
