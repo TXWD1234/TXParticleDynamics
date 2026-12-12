@@ -142,7 +142,7 @@ private:
 	// ################ State Management ################
 
 	void stateInit_impl() {
-		// chunk group invariant: must be at least 2x2
+		// chunk group invariant: size must at lease be 2x2
 		m_state.sideChunkGroupCount =
 		    std::min(gs.masterSideCellCount() / 2,
 			         u32{ 1 } << std::bit_width(tx::nextPowTwo(m_threads.size() * 8) - 1) / 2);
@@ -211,7 +211,7 @@ private:
 private:
 	// ################ Collision Update Typedefs ################
 
-	struct GridCellType {
+	struct GridDirection {
 		// clang-format off
 		static constexpr u8 Interior = 1 << 0;
 		static constexpr u8 Left     = 1 << 1;
@@ -219,6 +219,7 @@ private:
 		static constexpr u8 Right    = 1 << 3;
 		static constexpr u8 Top      = 1 << 4;
 		// clang-format on
+		static constexpr u8 All = Left | Bottom | Right | Top;
 	};
 
 private:
@@ -624,11 +625,11 @@ private:
 
 	    TaskGSApplyDestArray<vec2>,
 
-	    TaskCUProcessChunkGroup<GridCellType::Interior>,
-	    TaskCUProcessChunkGroup<GridCellType::Left>,
-	    TaskCUProcessChunkGroup<GridCellType::Bottom>,
-	    TaskCUProcessChunkGroup<GridCellType::Right>,
-	    TaskCUProcessChunkGroup<GridCellType::Top>>;
+	    TaskCUProcessChunkGroup<GridDirection::Interior>,
+	    TaskCUProcessChunkGroup<GridDirection::Left>,
+	    TaskCUProcessChunkGroup<GridDirection::Bottom>,
+	    TaskCUProcessChunkGroup<GridDirection::Right>,
+	    TaskCUProcessChunkGroup<GridDirection::Top>>;
 
 	template <class T>
 	using ThreadArgumentExtract_t = typename T::Argument;
@@ -778,7 +779,7 @@ private:
 			case 6:  return 6u;  break;
 			case 7:  return 7u;  break;
 			case 8:  return 8u;  break; // gn == 256;   min radius = 0.001953126
-			case 9:  return 8u;  break; // gn == 512;   min radius = 0.000976563
+			case 9:  return 9u;  break; // gn == 512;   min radius = 0.000976563
 			case 10: return 8u;  break; // gn == 1024;  min radius = 0.000488282
 			case 11: return 8u;  break; // gn == 2048;  min radius = 0.000244141
 			case 12: return 8u;  break; // gn == 4096;  min radius = 0.000122071
@@ -1763,43 +1764,7 @@ private:
 private:
 	// ################ Collision Update ################
 
-	// ================ Implementation Utility ================
-
-	enum GridCellNeighbor : u8 {
-		// clang-format off
-		BottomRight = 1 << 0,
-		Bottom      = 1 << 1,
-		BottomLeft  = 1 << 2,
-		Left        = 1 << 3,
-		All = BottomRight | Bottom | BottomLeft | Left
-		// clang-format on
-	};
-	template <u8 V>
-	using u8_constant = std::integral_constant<u8, V>;
-
-	template <GridCellNeighbor Mask>
-	static uvec2 gridCellNeighbor(uvec2 pos) {
-		// clang-format off
-		if constexpr (Mask == BottomRight) return uvec2{ pos.x + 1, pos.y - 1 };
-		if constexpr (Mask == Bottom)      return uvec2{ pos.x,     pos.y - 1 };
-		if constexpr (Mask == BottomLeft)  return uvec2{ pos.x - 1, pos.y - 1 };
-		if constexpr (Mask == Left)        return uvec2{ pos.x - 1, pos.y     };
-		// clang-format on
-	}
-
-	template <u8 Mask, class Func>
-	static void iterateGridCellNeighbor(
-	    uvec2 pos, u8_constant<Mask>, Func&& f) {
-		// clang-format off
-		if constexpr (Mask & BottomRight) f(gridCellNeighbor<GridCellNeighbor::BottomRight>(pos));
-		if constexpr (Mask & Bottom)      f(gridCellNeighbor<GridCellNeighbor::Bottom     >(pos));
-		if constexpr (Mask & BottomLeft)  f(gridCellNeighbor<GridCellNeighbor::BottomLeft >(pos));
-		if constexpr (Mask & Left)        f(gridCellNeighbor<GridCellNeighbor::Left       >(pos));
-		// clang-format on
-	}
-
-
-	// ================ Central Dispatch ================
+	// ================ Top Level Dispatch ================
 	/**
 	 * --- Chunk Group ---
 	 * Each thread process a square group of chunks, which is consecutive in
@@ -1866,7 +1831,7 @@ private:
 	// recursion node
 	template <u8 GCT>
 	void updateCollisionChunkGroupQuadrant_impl(Quadrant q) {
-		if constexpr (GCT == GridCellType::Interior) {
+		if constexpr (GCT == GridDirection::Interior) {
 			updateCollisionChunkGroupInterior_impl(q);
 			return;
 		}
@@ -1880,48 +1845,57 @@ private:
 		// recursive descent
 		auto [bl, br, tl, tr] = updateCollisionChunkGroupFindQuadrants_impl(q);
 		// clang-format off
-		if        constexpr (GCT == (GridCellType::Bottom | GridCellType::Left )) {
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom | GridCellType::Left >(bl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom                      >(br);
-			updateCollisionChunkGroupQuadrant_impl<                       GridCellType::Left >(tl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tr);
-		} else if constexpr (GCT == (GridCellType::Bottom | GridCellType::Right)) {
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom                      >(bl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom | GridCellType::Right>(br);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tl);
-			updateCollisionChunkGroupQuadrant_impl<                       GridCellType::Right>(tr);
-		} else if constexpr (GCT == (GridCellType::Top    | GridCellType::Left )) {
-			updateCollisionChunkGroupQuadrant_impl<                       GridCellType::Left >(bl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(br);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top    | GridCellType::Left >(tl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top                         >(tr);
-		} else if constexpr (GCT == (GridCellType::Top    | GridCellType::Right)) {
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(bl);
-			updateCollisionChunkGroupQuadrant_impl<                       GridCellType::Right>(br);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top                         >(tl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top    | GridCellType::Right>(tr);
-		} else if constexpr (GCT == GridCellType::Left  ) {
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Left                        >(bl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(br);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Left                        >(tl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tr);
-		} else if constexpr (GCT == GridCellType::Bottom) {
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom                      >(bl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom                      >(br);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tr);
-		} else if constexpr (GCT == GridCellType::Right ) {
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(bl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Right                       >(br);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Right                       >(tr);
-		} else if constexpr (GCT == GridCellType::Top   ) {
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(bl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(br);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top                         >(tl);
-			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top                         >(tr);
-		}
+		updateCollisionChunkGroupQuadrant_impl<GCT & (GridDirection::Bottom | GridDirection::Left )>(bl);
+		updateCollisionChunkGroupQuadrant_impl<GCT & (GridDirection::Bottom | GridDirection::Right)>(br);
+		updateCollisionChunkGroupQuadrant_impl<GCT & (GridDirection::Top    | GridDirection::Left )>(tl);
+		updateCollisionChunkGroupQuadrant_impl<GCT & (GridDirection::Top    | GridDirection::Right)>(tr);
 		// clang-format on
+		if constexpr (false) {
+			// anyone who looked at this must honor the absolute majestic beauty of it
+			// clang-format off
+			if        constexpr (GCT == (GridDirection::Bottom | GridDirection::Left )) {
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Bottom | GridDirection::Left >(bl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Bottom                       >(br);
+				updateCollisionChunkGroupQuadrant_impl<                        GridDirection::Left >(tl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(tr);
+			} else if constexpr (GCT == (GridDirection::Bottom | GridDirection::Right)) {
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Bottom                       >(bl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Bottom | GridDirection::Right>(br);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(tl);
+				updateCollisionChunkGroupQuadrant_impl<                        GridDirection::Right>(tr);
+			} else if constexpr (GCT == (GridDirection::Top    | GridDirection::Left )) {
+				updateCollisionChunkGroupQuadrant_impl<                        GridDirection::Left >(bl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(br);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Top    | GridDirection::Left >(tl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Top                          >(tr);
+			} else if constexpr (GCT == (GridDirection::Top    | GridDirection::Right)) {
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(bl);
+				updateCollisionChunkGroupQuadrant_impl<                        GridDirection::Right>(br);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Top                          >(tl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Top    | GridDirection::Right>(tr);
+			} else if constexpr (GCT == GridDirection::Left  ) {
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Left                         >(bl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(br);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Left                         >(tl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(tr);
+			} else if constexpr (GCT == GridDirection::Bottom) {
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Bottom                       >(bl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Bottom                       >(br);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(tl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(tr);
+			} else if constexpr (GCT == GridDirection::Right ) {
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(bl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Right                        >(br);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(tl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Right                        >(tr);
+			} else if constexpr (GCT == GridDirection::Top   ) {
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(bl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Interior                     >(br);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Top                          >(tl);
+				updateCollisionChunkGroupQuadrant_impl<GridDirection::Top                          >(tr);
+			}
+			// clang-format on
+		}
 	}
 
 	// ---------------- Primitive Update ----------------
@@ -1933,7 +1907,7 @@ private:
 		// *This is what all of recursive descent is optimizing for.*
 		u32 end = q.index + sq(q.sidelen);
 		for (u32 i = q.index; i < end; i++) {
-			updateCollisionChunk_impl(i);
+			updateCollisionChunk_impl<GridDirection::All>(i);
 		}
 	}
 
@@ -1941,38 +1915,29 @@ private:
 	template <u8 GCT>
 	void updateCollisionChunkGroupPrimitive_impl(Quadrant q) {
 		// clang-format off
-		if        constexpr (GCT == (GridCellType::Left  | GridCellType::Bottom)) {
-			
-		} else if constexpr (GCT == (GridCellType::Left  | GridCellType::Top   )) {
-			
-		} else if constexpr (GCT == (GridCellType::Right | GridCellType::Bottom)) {
-			
-		} else if constexpr (GCT == (GridCellType::Right | GridCellType::Top   )) {
-			
-		} else if constexpr (GCT == GridCellType::Left  ) {
-
-		} else if constexpr (GCT == GridCellType::Bottom) {
-
-		} else if constexpr (GCT == GridCellType::Right ) {
-
-		} else if constexpr (GCT == GridCellType::Top   ) {
-
-		}
+		updateCollisionChunk_impl<static_cast<u8>(~(GCT & (GridDirection::Bottom | GridDirection::Left )))>(q.index);
+		updateCollisionChunk_impl<static_cast<u8>(~(GCT & (GridDirection::Bottom | GridDirection::Right)))>(q.index + 1);
+		updateCollisionChunk_impl<static_cast<u8>(~(GCT & (GridDirection::Top    | GridDirection::Left )))>(q.index + 2);
+		updateCollisionChunk_impl<static_cast<u8>(~(GCT & (GridDirection::Top    | GridDirection::Right)))>(q.index + 3);
 		// clang-format on
 	}
 
-
 	// ================ Chunk Update ================
+	/**
+	 * The neighbor mask here defines "What sides can a cell touch?"
+	 */
 
-	// DenNote: maybe pass pos all the way down?
 	/// @param index in gs.chunk.offsetArray of the chunk
 	///              This index is the morton code in master.indexArray
+	template <u8 Neighbors>
 	void updateCollisionChunk_impl(u32 index) {
 		u32 chunkOffset = gs.chunk.offsetArray[index];
 		if (chunkOffset == tx::InvalidU32)
-			updateCollisionChunkESC_impl(index);
+			updateCollisionChunkESC_impl<Neighbors>(index);
 		else
-			updateCollisionChunkStandard_impl(index, chunkOffset);
+			updateCollisionChunkStandard_impl(
+			    index, chunkOffset,
+			    updateCollisionChunkStandardFetchNeighbor_impl<Neighbors>(index));
 	}
 
 	// ---------------- Utility ----------------
@@ -1989,26 +1954,29 @@ private:
 	// ---------------- Standard Chunk ----------------
 	// non-esc chunk
 
-	// fetch the cell array of the inter-chunk neighbors of edge cells
-	auto updateCollisionChunkStandardFetchNeighbor_impl(u32 index) {
-		// ---------------- Gather Inter-Chunk Information ----------------
-		/**
-		 * data structure: each array stores the neighors each respective edge
-		 * needs to process.
-		 * 
-		 * The size of each array is determinded relative to the theoretical
-		 * maximum of chunk side length C, constrained by hardware memory
-		 * limitation.
-		 * C = 2 ^ (16 - 10) = 64
-		 */
+	// ---------------- Gather Inter-Chunk Information ----------------
+	/**
+	 * data structure: each array stores the neighors each respective edge
+	 * needs to process.
+	 * 
+	 * The size of each array is determinded relative to the theoretical
+	 * maximum of chunk side length C, constrained by hardware memory
+	 * limitation.
+	 * C = 2 ^ (16 - 10) = 64
+	 */
+	struct EdgeNeighbors {
 		static constexpr u32 C = 64;
-		struct {
-			// inter-chunk neighbors of edge cells
-			std::array<Cell, 3> bottom[C - 1] = {}; // 3 inter-chunk neighbors
-			std::array<Cell, 2> left[C - 1] = {}; // 2 inter-chunk neighbors
-			std::array<Cell, 1> right[C - 1] = {}; // 1 inter-chunk neighbors
-			std::array<Cell, 4> bottomLeft = {};
-		} data;
+		// inter-chunk neighbors of edge cells
+		std::array<Cell, 3> bottom[C - 1] = {}; // 3 inter-chunk neighbors
+		std::array<Cell, 2> left[C - 1] = {}; // 2 inter-chunk neighbors
+		std::array<Cell, 1> right[C - 1] = {}; // 1 inter-chunk neighbors
+		std::array<Cell, 4> bottomLeft = {};
+	};
+
+	// fetch the cell array of the inter-chunk neighbors of edge cells
+	template <u8 Neighbors>
+	auto updateCollisionChunkStandardFetchNeighbor_impl(u32 index) {
+		EdgeNeighbors data;
 
 		/**
 		 * Note the special cases:
@@ -2045,127 +2013,134 @@ private:
 
 		u32 chunkSidelen = gs.chunkSideCellCount();
 
-		visitChunk(
-		    bottomLeftIndex,
-		    [&](u16* chunk, u32 base) {
-			    data.bottomLeft[0] = chunkCell(chunk, base, m_state.chunk.topRight);
-		    },
-		    [&](Cell chunk) {
-			    data.bottomLeft[0] = chunk;
-		    });
+		if constexpr ((Neighbors & GridDirection::Bottom) &&
+		              (Neighbors & GridDirection::Left))
+			visitChunk(
+			    bottomLeftIndex,
+			    [&](u16* chunk, u32 base) {
+				    data.bottomLeft[0] = chunkCell(chunk, base, m_state.chunk.topRight);
+			    },
+			    [&](Cell chunk) {
+				    data.bottomLeft[0] = chunk;
+			    });
 
-		visitChunk(
-		    bottomIndex,
-		    [&](u16* chunk, u32 base) {
-			    data.bottomLeft[1] = chunkCell(chunk, base, m_state.chunk.topLeft);
-			    data.bottomLeft[2] = chunkCell(chunk, base, m_state.chunk.topLeftRight);
+		if constexpr (Neighbors & GridDirection::Bottom)
+			visitChunk(
+			    bottomIndex,
+			    [&](u16* chunk, u32 base) {
+				    data.bottomLeft[1] = chunkCell(chunk, base, m_state.chunk.topLeft);
+				    data.bottomLeft[2] = chunkCell(chunk, base, m_state.chunk.topLeftRight);
 
-			    const u32 n = chunkSidelen - 1;
-			    u32 yComponent = m_state.chunk.yComponentUnit;
-			    u32 xComponent = tx::ZGridToComponentX(2u);
-			    // pre loop manual assignment for the range the loop cannot cover
-			    // first 2 cells
-			    {
-				    Cell a = chunkCell(chunk, base, m_state.chunk.topLeft);
-				    Cell b = chunkCell(chunk, base, m_state.chunk.topLeftRight);
-				    data.bottom[0][0] = a;
-				    data.bottom[0][1] = b;
-				    data.bottom[1][0] = b;
-			    }
-			    // loop range:
-			    // [0][0][1][0][0]
-			    // cells excluded from loop: [1], [-1]
-			    for (u32 i = 1; i < n - 1; i++) {
-				    // curr is at the center cell of the 3 cell range of bottom[i]
-				    Cell curr = chunkCell(chunk, base, xComponent | yComponent);
+				    const u32 n = chunkSidelen - 1;
+				    u32 yComponent = m_state.chunk.yComponentUnit;
+				    u32 xComponent = tx::ZGridToComponentX(2u);
+				    // pre loop manual assignment for the range the loop cannot cover
+				    // first 2 cells
+				    {
+					    Cell a = chunkCell(chunk, base, m_state.chunk.topLeft);
+					    Cell b = chunkCell(chunk, base, m_state.chunk.topLeftRight);
+					    data.bottom[0][0] = a;
+					    data.bottom[0][1] = b;
+					    data.bottom[1][0] = b;
+				    }
+				    // loop range:
+				    // [0][0][1][0][0]
+				    // cells excluded from loop: [1], [-1]
+				    for (u32 i = 1; i < n - 1; i++) {
+					    // curr is at the center cell of the 3 cell range of bottom[i]
+					    Cell curr = chunkCell(chunk, base, xComponent | yComponent);
 
-				    data.bottom[i - 1][2] = curr;
-				    data.bottom[i][1] = curr;
-				    data.bottom[i + 1][0] = curr;
+					    data.bottom[i - 1][2] = curr;
+					    data.bottom[i][1] = curr;
+					    data.bottom[i + 1][0] = curr;
 
-				    xComponent = tx::ZGridIndexComponentAddX(xComponent, 1u);
-			    }
-			    // post loop manual assignment for the range the loop cannot cover
-			    // last 1 cell
-			    {
-				    Cell c = chunkCell(chunk, base, m_state.chunk.topRight);
-				    data.bottom[n - 1][1] = c;
-				    data.bottom[n - 2][2] = c;
-				    // note that bottom[n - 1][2] is in bottomRight
-			    }
-		    },
-		    [&](Cell chunk) {
-			    data.bottomLeft[1] = chunk;
+					    xComponent = tx::ZGridIndexComponentAddX(xComponent, 1u);
+				    }
+				    // post loop manual assignment for the range the loop cannot cover
+				    // last 1 cell
+				    {
+					    Cell c = chunkCell(chunk, base, m_state.chunk.topRight);
+					    data.bottom[n - 1][1] = c;
+					    data.bottom[n - 2][2] = c;
+					    // note that bottom[n - 1][2] is in bottomRight
+				    }
+			    },
+			    [&](Cell chunk) {
+				    data.bottomLeft[1] = chunk;
 
-			    for (u32 i = 0; i < chunkSidelen - 1; i++) {
-				    data.bottom[i][0] = chunk;
-			    }
-		    });
+				    for (u32 i = 0; i < chunkSidelen - 1; i++) {
+					    data.bottom[i][0] = chunk;
+				    }
+			    });
 
-		visitChunk(
-		    leftIndex,
-		    [&](u16* chunk, u32 base) {
-			    data.bottomLeft[3] = chunkCell(chunk, base, m_state.chunk.bottomRight);
+		if constexpr (Neighbors & GridDirection::Left)
+			visitChunk(
+			    leftIndex,
+			    [&](u16* chunk, u32 base) {
+				    data.bottomLeft[3] = chunkCell(chunk, base, m_state.chunk.bottomRight);
 
-			    u32 xComponent = m_state.chunk.xComponentUnit;
-			    u32 yComponent = tx::ZGridToComponentY(1u);
-			    { // pre loop assignment
-				    data.left[0][1] = chunkCell(chunk, base, xComponent);
-			    }
-			    // cells excluded from loop: [-1]
-			    for (u32 i = 0; i < chunkSidelen - 2; i++) {
-				    // curr is the immediate left neighbor of left[i],
-				    // geometrically the upper neighbor
-				    Cell curr = chunkCell(chunk, base, xComponent | yComponent);
+				    u32 xComponent = m_state.chunk.xComponentUnit;
+				    u32 yComponent = tx::ZGridToComponentY(1u);
+				    { // pre loop assignment
+					    data.left[0][1] = chunkCell(chunk, base, xComponent);
+				    }
+				    // cells excluded from loop: [-1]
+				    for (u32 i = 0; i < chunkSidelen - 2; i++) {
+					    // curr is the immediate left neighbor of left[i],
+					    // geometrically the upper neighbor
+					    Cell curr = chunkCell(chunk, base, xComponent | yComponent);
 
-				    data.left[i][0] = curr;
-				    data.left[i + 1][1] = curr;
+					    data.left[i][0] = curr;
+					    data.left[i + 1][1] = curr;
 
-				    yComponent = tx::ZGridIndexComponentAddY(yComponent, 1u);
-			    }
-			    { // post loop assignment
-				    data.left[chunkSidelen - 2][0] = chunkCell(
-				        chunk, base, m_state.chunk.topRight);
-			    }
-		    },
-		    [&](Cell chunk) {
-			    data.bottomLeft[3] = chunk;
+					    yComponent = tx::ZGridIndexComponentAddY(yComponent, 1u);
+				    }
+				    { // post loop assignment
+					    data.left[chunkSidelen - 2][0] = chunkCell(
+					        chunk, base, m_state.chunk.topRight);
+				    }
+			    },
+			    [&](Cell chunk) {
+				    data.bottomLeft[3] = chunk;
 
-			    for (u32 i = 0; i < chunkSidelen - 1; i++) {
-				    data.left[i][0] = chunk;
-			    }
-		    });
+				    for (u32 i = 0; i < chunkSidelen - 1; i++) {
+					    data.left[i][0] = chunk;
+				    }
+			    });
 
-		visitChunk(
-		    bottomRightIndex,
-		    [&](u16* chunk, u32 base) {
-			    data.bottom[chunkSidelen - 2][2] = chunkCell(
-			        chunk, base, m_state.chunk.topLeft);
-		    },
-		    [&](Cell chunk) {
-			    data.bottom[chunkSidelen - 2][2] = chunk;
-		    });
+		if constexpr ((Neighbors & GridDirection::Bottom) &&
+		              (Neighbors & GridDirection::Right))
+			visitChunk(
+			    bottomRightIndex,
+			    [&](u16* chunk, u32 base) {
+				    data.bottom[chunkSidelen - 2][2] = chunkCell(
+				        chunk, base, m_state.chunk.topLeft);
+			    },
+			    [&](Cell chunk) {
+				    data.bottom[chunkSidelen - 2][2] = chunk;
+			    });
 
-		visitChunk(
-		    rightIndex,
-		    [&](u16* chunk, u32 base) {
-			    u32 xComponent = 0;
-			    u32 yComponent = 0;
+		if constexpr (Neighbors & GridDirection::Right)
+			visitChunk(
+			    rightIndex,
+			    [&](u16* chunk, u32 base) {
+				    u32 xComponent = 0;
+				    u32 yComponent = 0;
 
-			    for (u32 i = 0; i < chunkSidelen - 1; i++) {
-				    // curr is the bottomRight neighbor of right[i]
-				    Cell curr = chunkCell(chunk, base, xComponent | yComponent);
+				    for (u32 i = 0; i < chunkSidelen - 1; i++) {
+					    // curr is the bottomRight neighbor of right[i]
+					    Cell curr = chunkCell(chunk, base, xComponent | yComponent);
 
-				    data.right[i][0] = curr;
+					    data.right[i][0] = curr;
 
-				    yComponent = tx::ZGridIndexComponentAddY(yComponent, 1u);
-			    }
-		    },
-		    [&](Cell chunk) {
-			    for (u32 i = 0; i < chunkSidelen - 1; i++) {
-				    data.right[i][0] = chunk;
-			    }
-		    });
+					    yComponent = tx::ZGridIndexComponentAddY(yComponent, 1u);
+				    }
+			    },
+			    [&](Cell chunk) {
+				    for (u32 i = 0; i < chunkSidelen - 1; i++) {
+					    data.right[i][0] = chunk;
+				    }
+			    });
 
 		return data;
 	}
@@ -2176,13 +2151,13 @@ private:
 	 * entirely in the cache, then memory access pattern does not matter, and
 	 * the simplicity benefit of edge checking logic is more prefered.
 	 */
-	void updateCollisionChunkStandard_impl(u32 index, u32 chunkOffset) {
+	void updateCollisionChunkStandard_impl(
+	    u32 index, u32 chunkOffset, const EdgeNeighbors& edgeNeighbors) {
 		u32 chunkSidelen = gs.chunkSideCellCount();
 		u16* chunk = gs.chunk.indexArray.data + chunkOffset;
 		u32 chunkBase = gs.master.indexArray[index];
 
-		auto [bottom, left, right, bottomLeft] =
-		    updateCollisionChunkStandardFetchNeighbor_impl(index);
+		const auto& [bottom, left, right, bottomLeft] = edgeNeighbors;
 
 		auto makeCell = [chunk, chunkBase](u32 index) {
 			return chunkCell(chunk, chunkBase, index);
@@ -2320,6 +2295,7 @@ private:
 
 	// ---------------- ESC Chunk ----------------
 
+	template <u8 Neighbors>
 	void updateCollisionChunkESC_impl(u32 index) {
 		u32 begin = gs.master.indexArray[index];
 		u32 end = gs.master.indexArray[index + 1];
@@ -2358,17 +2334,19 @@ private:
 		u32 bottomRightIndex = xComponentRight | yComponentBottom;
 
 		// bottom
-		u32 bottomOffset = gs.chunk.offsetArray[bottomIndex];
-		if (bottomOffset == tx::InvalidU32) { // is esc
-			updateNeighborESC(bottomIndex);
-		} else {
-			u16* chunk = gs.chunk.indexArray.data + bottomOffset;
-			u32 chunkBase = gs.master.indexArray[bottomIndex];
-			u32 xComponentNeighbor = 0;
-			for (u32 i = 0; i < chunkSidelen; i++) {
-				updateNeighbor(chunk, chunkBase,
-				               xComponentNeighbor | m_state.chunk.yComponentUnit);
-				xComponentNeighbor = tx::ZGridIndexComponentAddX(xComponentNeighbor, 1u);
+		if constexpr (Neighbors & GridDirection::Bottom) {
+			u32 bottomOffset = gs.chunk.offsetArray[bottomIndex];
+			if (bottomOffset == tx::InvalidU32) { // is esc
+				updateNeighborESC(bottomIndex);
+			} else {
+				u16* chunk = gs.chunk.indexArray.data + bottomOffset;
+				u32 chunkBase = gs.master.indexArray[bottomIndex];
+				u32 xComponentNeighbor = 0;
+				for (u32 i = 0; i < chunkSidelen; i++) {
+					updateNeighbor(chunk, chunkBase,
+					               xComponentNeighbor | m_state.chunk.yComponentUnit);
+					xComponentNeighbor = tx::ZGridIndexComponentAddX(xComponentNeighbor, 1u);
+				}
 			}
 		}
 
@@ -2377,33 +2355,41 @@ private:
 		// you can tell I am being extremely sarcastic right now
 
 		// leftBottomCell (left)
-		u32 leftOffset = gs.chunk.offsetArray[leftIndex];
-		if (leftOffset == tx::InvalidU32) { // is esc
-			updateNeighborESC(leftIndex);
-		} else {
-			u16* chunk = gs.chunk.indexArray.data + leftOffset;
-			u32 chunkBase = gs.master.indexArray[leftIndex];
-			updateNeighbor(chunk, chunkBase, m_state.chunk.bottomRight);
+		if constexpr (Neighbors & GridDirection::Left) {
+			u32 leftOffset = gs.chunk.offsetArray[leftIndex];
+			if (leftOffset == tx::InvalidU32) { // is esc
+				updateNeighborESC(leftIndex);
+			} else {
+				u16* chunk = gs.chunk.indexArray.data + leftOffset;
+				u32 chunkBase = gs.master.indexArray[leftIndex];
+				updateNeighbor(chunk, chunkBase, m_state.chunk.bottomRight);
+			}
 		}
 
 		// bottomLeft
-		u32 bottomLeftOffset = gs.chunk.offsetArray[bottomLeftIndex];
-		if (bottomLeftOffset == tx::InvalidU32) { // is esc
-			updateNeighborESC(bottomLeftIndex);
-		} else {
-			u16* chunk = gs.chunk.indexArray.data + bottomLeftOffset;
-			u32 chunkBase = gs.master.indexArray[bottomLeftIndex];
-			updateNeighbor(chunk, chunkBase, m_state.chunk.topRight);
+		if constexpr ((Neighbors & GridDirection::Bottom) &&
+		              (Neighbors & GridDirection::Left)) {
+			u32 bottomLeftOffset = gs.chunk.offsetArray[bottomLeftIndex];
+			if (bottomLeftOffset == tx::InvalidU32) { // is esc
+				updateNeighborESC(bottomLeftIndex);
+			} else {
+				u16* chunk = gs.chunk.indexArray.data + bottomLeftOffset;
+				u32 chunkBase = gs.master.indexArray[bottomLeftIndex];
+				updateNeighbor(chunk, chunkBase, m_state.chunk.topRight);
+			}
 		}
 
 		// bottomRight
-		u32 bottomRightOffset = gs.chunk.offsetArray[bottomRightIndex];
-		if (bottomRightOffset == tx::InvalidU32) { // is esc
-			updateNeighborESC(bottomRightIndex);
-		} else {
-			u16* chunk = gs.chunk.indexArray.data + bottomRightOffset;
-			u32 chunkBase = gs.master.indexArray[bottomRightIndex];
-			updateNeighbor(chunk, chunkBase, m_state.chunk.topLeft);
+		if constexpr ((Neighbors & GridDirection::Bottom) &&
+		              (Neighbors & GridDirection::Right)) {
+			u32 bottomRightOffset = gs.chunk.offsetArray[bottomRightIndex];
+			if (bottomRightOffset == tx::InvalidU32) { // is esc
+				updateNeighborESC(bottomRightIndex);
+			} else {
+				u16* chunk = gs.chunk.indexArray.data + bottomRightOffset;
+				u32 chunkBase = gs.master.indexArray[bottomRightIndex];
+				updateNeighbor(chunk, chunkBase, m_state.chunk.topLeft);
+			}
 		}
 
 		// finally intra-cell check
@@ -2475,51 +2461,6 @@ private:
 		//		m_data.pos[i] = vec2(1024.0f, 1024.0f);
 		//	}
 		//}
-	}
-
-	// ================ Collision Update ================
-
-	template <u8 Mask>
-	void updateCollisionGrid_impl(uvec2 gridPos) {
-		u32 index = tx::ZGridToIndex(gridPos);
-		tx::PackedPartedMetaView view = gs.metaView();
-		//if (view.empty(index)) return; // DevNote: benchmark
-		iterateGridCellNeighbor(
-		    gridPos, u8_constant<Mask>{}, [this, index, view](uvec2 other) {
-			    u32 oindex = tx::ZGridToIndex(other);
-			    for (u32 i = view.begin(oindex); i < view.end(oindex); i++) {
-				    // cache the pos and vel in local register to avoid extra
-				    // memory read
-				    vec2 pos = m_data.pos[i];
-				    vec2 vel = m_data.vel[i];
-				    for (u32 j = view.begin(index); j < view.end(index); j++)
-					    solveCollision_impl(pos, vel, j);
-				    m_data.pos[i] = pos;
-				    m_data.vel[i] = vel;
-			    }
-		    });
-		for (u32 j = view.begin(index); j < view.end(index); j++) {
-			for (u32 i = j + 1; i < view.end(index); i++) {
-				solveCollision_impl(i, j);
-			}
-		}
-	}
-
-	void updateCollision_impl() {
-		const u32 n = gs.aggregateSideCellCount();
-		for (u32 x = 1; x < n - 1; x++)
-			for (u32 y = 0; y < n - 1; y++)
-				updateCollisionGrid_impl<GridCellNeighbor::All>({ x, y });
-		for (u32 x = 1; x < n; x++)
-			updateCollisionGrid_impl<GridCellNeighbor::Left>({ x, n - 1 });
-		for (u32 y = 0; y < n - 1; y++) {
-			updateCollisionGrid_impl<
-			    GridCellNeighbor::Top | GridCellNeighbor::TopRight>({ 0, y });
-			updateCollisionGrid_impl<
-			    GridCellNeighbor::Top | GridCellNeighbor::TopLeft | GridCellNeighbor::Left>(
-			    { n - 1, y });
-		}
-		updateCollisionGrid_impl<0>({ 0, n - 1 });
 	}
 
 private:
@@ -2667,4 +2608,6 @@ inline void Engine::TaskCUProcessChunkGroup<GCT>::Argument::operator()() {
  * Collision Update:
  * - [P11] In chunk level, perform cell self solving with morton order first,
  *         then do neighbors, thus loading the entire chunk into cache linearly
+ * - [P12] In recursive descent of chunk group, change primitive sidelen to 2
+ *         to reduce branches at sidelen = 1
  */
