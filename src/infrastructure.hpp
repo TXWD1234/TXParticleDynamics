@@ -462,37 +462,45 @@ constexpr uvec2 ZGridToPos(u32 index) {
 	return { compact(index), compact(index >> 1) };
 }
 
-// ================ Index Level Arithmetic ================
+// ================ Index Component Arithmetic ================
 /**
  * The goal of index level arithmetic is to eliminate the index -> pos -> index
- * round trip when doing operation with an encoded ZGrid index.
+ * round trip when doing operation with an encoded ZGrid index, and instead
+ * operate on the ZGrid index directly.
+ */
+/**
+ * Note that ZGridIndexComponent*X/Y also works for isolated component wise
+ * operation.
+ * *There is one bit-op avoidable overhead for subtraction specifically, but it
+ * is so negiligle that it's not even worth worrying.*
  */
 
-
-constexpr u32 ZGridIndexComponentX(u32 index) {
+[[nodiscard]] constexpr u32 ZGridIndexComponentX(u32 index) {
 	return impl::ZGridIndexComponent<ZGridMaskX>(index);
 }
-constexpr u32 ZGridIndexComponentY(u32 index) {
+[[nodiscard]] constexpr u32 ZGridIndexComponentY(u32 index) {
 	return impl::ZGridIndexComponent<ZGridMaskY>(index);
 }
-constexpr u32 ZGridIndexComponentAddX(u32 index, u32 add) {
+[[nodiscard]] constexpr u32 ZGridIndexComponentAddX(u32 index, u32 add) {
 	return impl::ZGridIndexComponentAdd<ZGridMaskX>(index, add);
 }
-constexpr u32 ZGridIndexComponentAddY(u32 index, u32 add) {
+[[nodiscard]] constexpr u32 ZGridIndexComponentAddY(u32 index, u32 add) {
 	return impl::ZGridIndexComponentAdd<ZGridMaskY>(index, add);
 }
-constexpr u32 ZGridIndexComponentSubX(u32 index, u32 sub) {
+[[nodiscard]] constexpr u32 ZGridIndexComponentSubX(u32 index, u32 sub) {
 	return impl::ZGridIndexComponentSub<ZGridMaskX>(index, sub);
 }
-constexpr u32 ZGridIndexComponentSubY(u32 index, u32 sub) {
+[[nodiscard]] constexpr u32 ZGridIndexComponentSubY(u32 index, u32 sub) {
 	return impl::ZGridIndexComponentSub<ZGridMaskY>(index, sub);
 }
-constexpr u32 ZGridIndexComponentApplyX(u32 index, u32 x) {
+[[nodiscard]] constexpr u32 ZGridIndexComponentApplyX(u32 index, u32 x) {
 	return impl::ZGridIndexComponentApply<ZGridMaskX>(index, x);
 }
-constexpr u32 ZGridIndexComponentApplyY(u32 index, u32 y) {
+[[nodiscard]] constexpr u32 ZGridIndexComponentApplyY(u32 index, u32 y) {
 	return impl::ZGridIndexComponentApply<ZGridMaskY>(index, y);
 }
+
+
 
 
 

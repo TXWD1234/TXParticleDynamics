@@ -123,6 +123,17 @@ private:
 		// cached constants
 		f32 ObjectDiameter;
 		f32 ObjectDiameter2;
+
+		struct {
+			u32 xComponentUnit,
+			    yComponentUnit;
+			u32 bottomLeft,
+			    bottomRight,
+			    topLeft,
+			    topRight;
+			u32 topLeftRight;
+		} chunk;
+		u32 chunkSize;
 	} m_state;
 
 	EngineConfig m_config;
@@ -137,6 +148,19 @@ private:
 
 		m_state.ObjectDiameter = m_param.ObjectRadius * 2;
 		m_state.ObjectDiameter2 = tx::sq(m_param.ObjectRadius * 2);
+
+		u32 unit = gs.chunkSideCellCount() - 1; // chunk max
+
+		// clang-format off
+		m_state.chunk.xComponentUnit = tx::ZGridToComponentX(unit);
+		m_state.chunk.yComponentUnit = tx::ZGridToComponentY(unit);
+		m_state.chunk.bottomLeft   = tx::ZGridToIndex({0   , 0   });
+		m_state.chunk.bottomRight  = tx::ZGridToIndex({unit, 0   });
+		m_state.chunk.topLeft      = tx::ZGridToIndex({0   , unit});
+		m_state.chunk.topRight     = tx::ZGridToIndex({unit, unit});
+		m_state.chunk.topLeftRight = tx::ZGridToIndex({1   , unit});
+		// clang-format on
+		m_state.chunkSize = sq(gs.chunkSideCellCount());
 	}
 
 private:
@@ -1803,7 +1827,200 @@ private:
 			updateCollisionChunkStandard_impl(index, chunkOffset);
 	}
 
-	// normal chunk
+	// ---------------- Utility ----------------
+
+	struct Cell {
+		// a range directly in position array
+		u32 begin, end;
+	};
+	static Cell chunkCell(u16* chunk, u32 chunkBase, u32 index) {
+		return Cell{ chunkBase + chunk[index],
+		             chunkBase + chunk[index + 1] };
+	}
+
+	// ---------------- Standard Chunk ----------------
+	// non-esc chunk
+
+	// fetch the cell array of the inter-chunk neighbors of edge cells
+	auto updateCollisionChunkStandardFetchNeighbor_impl(u32 index) {
+		// ---------------- Gather Inter-Chunk Information ----------------
+		/**
+		 * data structure: each array stores the neighors each respective edge
+		 * needs to process.
+		 * 
+		 * The size of each array is determinded relative to the theoretical
+		 * maximum of chunk side length C, constrained by hardware memory
+		 * limitation.
+		 * C = 2 ^ (16 - 10) = 64
+		 */
+		static constexpr u32 C = 64;
+		struct {
+			// inter-chunk neighbors of edge cells
+			std::array<Cell, 3> bottom[C - 1] = {}; // 3 inter-chunk neighbors
+			std::array<Cell, 2> left[C - 1] = {}; // 2 inter-chunk neighbors
+			std::array<Cell, 1> right[C - 1] = {}; // 1 inter-chunk neighbors
+			std::array<Cell, 4> bottomLeft = {};
+		} data;
+
+		/**
+		 * Note the special cases:
+		 * - bottomLeft only have one cell - the bottoLeft cell
+		 * - the last element of bottom is special: one of it's neighbor is in
+		 *   bottomRight chunk, not bottom
+		 */
+
+		u32 xComponent = tx::ZGridIndexComponentX(index);
+		u32 yComponent = tx::ZGridIndexComponentY(index);
+		u32 yComponentBottom = tx::ZGridIndexComponentSubY(index, 1u);
+		u32 xComponentLeft = tx::ZGridIndexComponentSubX(index, 1u);
+		u32 xComponentRight = tx::ZGridIndexComponentAddX(index, 1u);
+
+		u32 bottomIndex = xComponent | yComponentBottom;
+		u32 leftIndex = xComponentLeft | yComponent;
+		u32 rightIndex = xComponentRight | yComponent;
+		u32 bottomLeftIndex = xComponentLeft | yComponentBottom;
+		u32 bottomRightIndex = xComponentRight | yComponentBottom;
+
+		auto visitChunk =
+		    [this](u32 index,
+			       std::invocable<u16*, u32> auto&& chunkcb,
+			       std::invocable<Cell> auto&& esccb) {
+			    u32 offset = gs.chunk.offsetArray[index];
+			    if (offset == tx::InvalidU32) {
+				    esccb(Cell{ gs.master.indexArray[index],
+					            gs.master.indexArray[index + 1] });
+			    } else {
+				    chunkcb(gs.chunk.indexArray.data + offset,
+					        gs.master.indexArray[index]);
+			    }
+		    };
+
+		u32 chunkSidelen = gs.chunkSideCellCount();
+
+		visitChunk(
+		    bottomLeftIndex,
+		    [&](u16* chunk, u32 base) {
+			    data.bottomLeft[0] = chunkCell(chunk, base, m_state.chunk.topRight);
+		    },
+		    [&](Cell chunk) {
+			    data.bottomLeft[0] = chunk;
+		    });
+
+		visitChunk(
+		    bottomIndex,
+		    [&](u16* chunk, u32 base) {
+			    data.bottomLeft[1] = chunkCell(chunk, base, m_state.chunk.topLeft);
+			    data.bottomLeft[2] = chunkCell(chunk, base, m_state.chunk.topLeftRight);
+
+			    const u32 n = chunkSidelen - 1;
+			    u32 yComponent = m_state.chunk.yComponentUnit;
+			    u32 xComponent = tx::ZGridToComponentX(2u);
+			    // pre loop manual assignment for the range the loop cannot cover
+			    // first 2 cells
+			    {
+				    Cell a = chunkCell(chunk, base, m_state.chunk.topLeft);
+				    Cell b = chunkCell(chunk, base, m_state.chunk.topLeftRight);
+				    data.bottom[0][0] = a;
+				    data.bottom[0][1] = b;
+				    data.bottom[1][0] = b;
+			    }
+			    // loop range:
+			    // [0][0][1][0][0]
+			    // cells excluded from loop: [1], [-1]
+			    for (u32 i = 1; i < n - 1; i++) {
+				    // curr is at the center cell of the 3 cell range of bottom[i]
+				    Cell curr = chunkCell(chunk, base, xComponent | yComponent);
+
+				    data.bottom[i - 1][2] = curr;
+				    data.bottom[i][1] = curr;
+				    data.bottom[i + 1][0] = curr;
+
+				    xComponent = tx::ZGridIndexComponentAddX(xComponent, 1u);
+			    }
+			    // post loop manual assignment for the range the loop cannot cover
+			    // last 1 cell
+			    {
+				    Cell c = chunkCell(chunk, base, m_state.chunk.topRight);
+				    data.bottom[n - 1][1] = c;
+				    data.bottom[n - 2][2] = c;
+				    // note that bottom[n - 1][2] is in bottomRight
+			    }
+		    },
+		    [&](Cell chunk) {
+			    data.bottomLeft[1] = chunk;
+
+			    for (u32 i = 0; i < chunkSidelen - 1; i++) {
+				    data.bottom[i][0] = chunk;
+			    }
+		    });
+
+		visitChunk(
+		    leftIndex,
+		    [&](u16* chunk, u32 base) {
+			    data.bottomLeft[3] = chunkCell(chunk, base, m_state.chunk.bottomRight);
+
+			    u32 xComponent = m_state.chunk.xComponentUnit;
+			    u32 yComponent = tx::ZGridToComponentY(1u);
+			    { // pre loop assignment
+				    data.left[0][1] = chunkCell(chunk, base, xComponent);
+			    }
+			    // cells excluded from loop: [-1]
+			    for (u32 i = 0; i < chunkSidelen - 2; i++) {
+				    // curr is the immediate left neighbor of left[i],
+				    // geometrically the upper neighbor
+				    Cell curr = chunkCell(chunk, base, xComponent | yComponent);
+
+				    data.left[i][0] = curr;
+				    data.left[i + 1][1] = curr;
+
+				    yComponent = tx::ZGridIndexComponentAddY(yComponent, 1u);
+			    }
+			    { // post loop assignment
+				    data.left[chunkSidelen - 2][0] = chunkCell(
+				        chunk, base, m_state.chunk.topRight);
+			    }
+		    },
+		    [&](Cell chunk) {
+			    data.bottomLeft[3] = chunk;
+
+			    for (u32 i = 0; i < chunkSidelen - 1; i++) {
+				    data.left[i][0] = chunk;
+			    }
+		    });
+
+		visitChunk(
+		    bottomRightIndex,
+		    [&](u16* chunk, u32 base) {
+			    data.bottom[chunkSidelen - 2][2] = chunkCell(
+			        chunk, base, m_state.chunk.topLeft);
+		    },
+		    [&](Cell chunk) {
+			    data.bottom[chunkSidelen - 2][2] = chunk;
+		    });
+
+		visitChunk(
+		    rightIndex,
+		    [&](u16* chunk, u32 base) {
+			    u32 xComponent = 0;
+			    u32 yComponent = 0;
+
+			    for (u32 i = 0; i < chunkSidelen - 1; i++) {
+				    // curr is the bottomRight neighbor of right[i]
+				    Cell curr = chunkCell(chunk, base, xComponent | yComponent);
+
+				    data.right[i][0] = curr;
+
+				    yComponent = tx::ZGridIndexComponentAddY(yComponent, 1u);
+			    }
+		    },
+		    [&](Cell chunk) {
+			    for (u32 i = 0; i < chunkSidelen - 1; i++) {
+				    data.right[i][0] = chunk;
+			    }
+		    });
+
+		return data;
+	}
 	/// @param chunkOffset the offset of the index array of the chunk in
 	/// chunk.indexArray
 	/**
@@ -1815,47 +2032,150 @@ private:
 		u32 chunkSidelen = gs.chunkSideCellCount();
 		u16* chunk = gs.chunk.indexArray.data + chunkOffset;
 		u32 chunkBase = gs.master.indexArray[index];
-		uvec2 pos = tx::ZGridToPos(index);
 
-		// ---------------- Gather Inter-Chunk Information ----------------
-		// data structure: each array stores the neighors each respective edge
-		// needs to process.
-		struct Neighbor {
-			// a range directly in position array
-			u32 begin, end;
+		auto [bottom, left, right, bottomLeft] =
+		    updateCollisionChunkStandardFetchNeighbor_impl(index);
+
+		auto makeCell = [chunk, chunkBase](u32 index) {
+			return chunkCell(chunk, chunkBase, index);
 		};
-		/**
-		 * The size of each array is determinded relative to the theoretical
-		 * maximum of chunk side length C, constrained by hardware memory
-		 * limitation.
-		 * C = 2 ^ (16 - 10) = 64
-		 */
-		static constexpr u32 C = 64;
-		std::array<Neighbor, 3> bottom[C - 1]; // 3 inter-chunk neighbors
-		std::array<Neighbor, 2> left[C - 1]; // 2 inter-chunk neighbors
-		std::array<Neighbor, 1> right[C - 1]; // 1 inter-chunk neighbors
-		std::array<Neighbor, 4> bottomLeft;
 
-		u32 xComponent = tx::ZGridIndexComponentX(index);
-		u32 yComponent = tx::ZGridIndexComponentY(index);
-		u32 yComponentBottom = tx::ZGridIndexComponentSubY(index, 1u);
-		u32 xComponentLeft = tx::ZGridIndexComponentSubX(index, 1u);
-		u32 xComponentRight = tx::ZGridIndexComponentAddX(index, 1u);
+		// ---------------- Neighbor Update ----------------
+		/**
+		 * The sequence of updating is:
+		 * - bottomLeft
+		 * - bottom
+		 * - left
+		 * - interior
+		 * - right
+		 * According to memory sequence.
+		 */
+
+		const u32 n = chunkSidelen - 1;
+
+		// bottomLeft
+		{
+			Cell curr = makeCell(0);
+			if (curr.begin != curr.end) {
+				for (u32 i = 0; i < 4; i++) {
+					updateCollisionCellNeighbor_impl(curr, bottomLeft[i]);
+				}
+			}
+		}
 
 		// bottom
-		u32 bottomIndex = xComponent | yComponentBottom;
-		u32 leftIndex = xComponentLeft | yComponent;
-		u32 rightIndex = xComponentRight | yComponent;
-		u32 bottomLeftIndex = xComponentLeft | yComponentBottom;
-		u32 bottomRightIndex = xComponentRight | yComponentBottom;
+		{
+			u32 xComponent = 1;
+			u32 yComponent = 0;
+			Cell prev = makeCell(0);
+			for (u32 i = 0; i < n; i++) {
+				Cell curr = makeCell(xComponent | yComponent);
+
+				if (curr.begin != curr.end) {
+					for (Cell other : bottom[i])
+						updateCollisionCellNeighbor_impl(curr, other);
+					updateCollisionCellNeighbor_impl(curr, prev);
+				}
+
+				prev = curr;
+				xComponent = tx::ZGridIndexComponentAddX(xComponent, 1u);
+			}
+		}
+
+		// left
+		{
+			u32 xComponent = 0;
+			u32 xComponentAdj = 1;
+			u32 yComponent = 1u << 1;
+			u32 yComponentPrev = 0;
+
+			for (u32 i = 0; i < n; i++) {
+				Cell curr = makeCell(xComponent | yComponent);
+
+				if (curr.begin != curr.end) {
+					for (Cell other : left[i])
+						updateCollisionCellNeighbor_impl(curr, other);
+					updateCollisionCellNeighbor_impl(curr, makeCell(xComponent | yComponentPrev));
+					updateCollisionCellNeighbor_impl(curr, makeCell(xComponentAdj | yComponentPrev));
+				}
+
+				yComponentPrev = yComponent;
+				yComponent = tx::ZGridIndexComponentAddY(yComponent, 1u);
+			}
+		}
+
+		// interior
+		{
+			const u32 w = chunkSidelen - 2;
+			const u32 h = chunkSidelen - 1;
+
+			u32 yComponent = 1u << 1;
+			u32 yComponentPrev = 0;
+
+			for (u32 i = 0; i < h; i++) {
+				u32 xComponent = 1;
+				u32 xComponentPrev = 0;
+				u32 xComponentNext = tx::ZGridIndexComponentAddX(xComponent, 1u);
+				for (u32 j = 0; j < w; j++) {
+					Cell curr = makeCell(xComponent | yComponent);
+
+					if (curr.begin != curr.end) {
+						updateCollisionCellNeighbor_impl(
+						    curr, makeCell(xComponentNext | yComponentPrev));
+						updateCollisionCellNeighbor_impl(
+						    curr, makeCell(xComponent | yComponentPrev));
+						updateCollisionCellNeighbor_impl(
+						    curr, makeCell(xComponentPrev | yComponentPrev));
+						updateCollisionCellNeighbor_impl(
+						    curr, makeCell(xComponentPrev | yComponent));
+					}
+
+					xComponentPrev = xComponent;
+					xComponent = xComponentNext;
+					xComponentNext = tx::ZGridIndexComponentAddX(xComponent, 1u);
+				}
+				yComponentPrev = yComponent;
+				yComponent = tx::ZGridIndexComponentAddY(yComponent, 1u);
+			}
+		}
+
+		// right
+		{
+			u32 xComponent = m_state.chunk.xComponentUnit;
+			u32 xComponentAdj = tx::ZGridIndexComponentSubX(
+			    m_state.chunk.xComponentUnit, 1u);
+			u32 yComponent = 1u << 1;
+			u32 yComponentPrev = 0;
+
+			for (u32 i = 0; i < n; i++) {
+				Cell curr = makeCell(xComponent | yComponent);
+
+				if (curr.begin != curr.end) {
+					for (Cell other : right[i])
+						updateCollisionCellNeighbor_impl(curr, other);
+					updateCollisionCellNeighbor_impl(curr, makeCell(xComponent | yComponentPrev));
+					updateCollisionCellNeighbor_impl(curr, makeCell(xComponentAdj | yComponentPrev));
+					updateCollisionCellNeighbor_impl(curr, makeCell(xComponentAdj | yComponent));
+				}
+
+				yComponentPrev = yComponent;
+				yComponent = tx::ZGridIndexComponentAddY(yComponent, 1u);
+			}
+		}
+
+		// ---------------- Self Update ----------------
+
+		for (u32 i = 0; i < m_state.chunkSize; i++) {
+			updateCollisionCellSelf_impl(makeCell(i));
+		}
 	}
 
-	// special case for esc chunk
+	// ---------------- ESC Chunk ----------------
+
 	void updateCollisionChunkESC_impl(u32 index) {
 		u32 begin = gs.master.indexArray[index];
 		u32 end = gs.master.indexArray[index + 1];
 		if (begin == end) return;
-		uvec2 pos = tx::ZGridToPos(index);
 		u32 chunkSidelen = gs.chunkSideCellCount();
 
 		auto updateNeighbor = [this, begin, end](
@@ -1896,9 +2216,11 @@ private:
 		} else {
 			u16* chunk = gs.chunk.indexArray.data + bottomOffset;
 			u32 chunkBase = gs.master.indexArray[bottomIndex];
-			for (uvec2 neighbor{ 0, chunkSidelen - 1 };
-			     neighbor.x < chunkSidelen; neighbor.x++) {
-				updateNeighbor(chunk, chunkBase, tx::ZGridToIndex(neighbor));
+			u32 xComponentNeighbor = 0;
+			for (u32 i = 0; i < chunkSidelen; i++) {
+				updateNeighbor(chunk, chunkBase,
+				               xComponentNeighbor | m_state.chunk.yComponentUnit);
+				xComponentNeighbor = tx::ZGridIndexComponentAddX(xComponentNeighbor, 1u);
 			}
 		}
 
@@ -1913,8 +2235,7 @@ private:
 		} else {
 			u16* chunk = gs.chunk.indexArray.data + leftOffset;
 			u32 chunkBase = gs.master.indexArray[leftIndex];
-			updateNeighbor(chunk, chunkBase,
-			               tx::ZGridToIndex(uvec2{ chunkSidelen - 1, 0 }));
+			updateNeighbor(chunk, chunkBase, m_state.chunk.bottomRight);
 		}
 
 		// bottomLeft
@@ -1924,7 +2245,7 @@ private:
 		} else {
 			u16* chunk = gs.chunk.indexArray.data + bottomLeftOffset;
 			u32 chunkBase = gs.master.indexArray[bottomLeftIndex];
-			updateNeighbor(chunk, chunkBase, sq(chunkSidelen) - 1);
+			updateNeighbor(chunk, chunkBase, m_state.chunk.topRight);
 		}
 
 		// bottomRight
@@ -1934,8 +2255,7 @@ private:
 		} else {
 			u16* chunk = gs.chunk.indexArray.data + bottomRightOffset;
 			u32 chunkBase = gs.master.indexArray[bottomRightIndex];
-			updateNeighbor(chunk, chunkBase,
-			               tx::ZGridToIndex(uvec2{ 0, chunkSidelen - 1 }));
+			updateNeighbor(chunk, chunkBase, m_state.chunk.topLeft);
 		}
 
 		// finally intra-cell check
@@ -1956,10 +2276,14 @@ private:
 			m_data.vel[i] = vel;
 		}
 	}
+	void updateCollisionCellSelf_impl(Cell cell) {
+		updateCollisionCellSelf_impl(cell.begin, cell.end);
+	}
 
 	/// @param view index array view of chunk
 	void updateCollisionCellNeighbor_impl(
 	    u32 cellBegin, u32 cellEnd, u32 neighborBegin, u32 neighborEnd) {
+		if (neighborBegin == neighborEnd) return;
 		for (u32 i = cellBegin; i < cellEnd; i++) {
 			// cache the pos and vel in local register to avoid extra
 			// memory read
@@ -1971,7 +2295,10 @@ private:
 			m_data.vel[i] = vel;
 		}
 	}
-
+	void updateCollisionCellNeighbor_impl(Cell cell, Cell neighbor) {
+		updateCollisionCellNeighbor_impl(
+		    cell.begin, cell.end, neighbor.begin, neighbor.end);
+	}
 
 
 private:
