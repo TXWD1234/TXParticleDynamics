@@ -142,8 +142,10 @@ private:
 	// ################ State Management ################
 
 	void stateInit_impl() {
+		// chunk group invariant: must be at least 2x2
 		m_state.sideChunkGroupCount =
-		    u32{ 1 } << std::bit_width(tx::nextPowTwo(m_threads.size() * 8) - 1) / 2;
+		    std::min(gs.masterSideCellCount() / 2,
+			         u32{ 1 } << std::bit_width(tx::nextPowTwo(m_threads.size() * 8) - 1) / 2);
 		m_state.chunkGroupSidelen = gs.masterSideCellCount() / m_state.sideChunkGroupCount;
 
 		m_state.ObjectDiameter = m_param.ObjectRadius * 2;
@@ -205,6 +207,19 @@ private:
 		m_data.vel = m_data.velBuffer.buffer();
 		gs.memoryInitBufferData();
 	}
+
+private:
+	// ################ Collision Update Typedefs ################
+
+	struct GridCellType {
+		// clang-format off
+		static constexpr u8 Interior = 1 << 0;
+		static constexpr u8 Left     = 1 << 1;
+		static constexpr u8 Bottom   = 1 << 2;
+		static constexpr u8 Right    = 1 << 3;
+		static constexpr u8 Top      = 1 << 4;
+		// clang-format on
+	};
 
 private:
 	// ################ Concurrency ################
@@ -561,12 +576,13 @@ private:
 		}
 	};
 
+	template <u8 GCT>
 	struct TaskCUProcessChunkGroup {
 		struct Argument {
 			void operator()();
 
-			void* chunkPtr; // chunk grid object
-			u32 contextIndex;
+			void* enginePtr;
+			u32 index;
 		};
 		template <class... Args>
 		void operator()(std::variant<Args...>& varg) {
@@ -606,7 +622,13 @@ private:
 	    TaskGSChunkInitConstructConstructMeta,
 	    TaskGSChunkProcessorWorker,
 
-	    TaskGSApplyDestArray<vec2>>;
+	    TaskGSApplyDestArray<vec2>,
+
+	    TaskCUProcessChunkGroup<GridCellType::Interior>,
+	    TaskCUProcessChunkGroup<GridCellType::Left>,
+	    TaskCUProcessChunkGroup<GridCellType::Bottom>,
+	    TaskCUProcessChunkGroup<GridCellType::Right>,
+	    TaskCUProcessChunkGroup<GridCellType::Top>>;
 
 	template <class T>
 	using ThreadArgumentExtract_t = typename T::Argument;
@@ -1752,13 +1774,6 @@ private:
 		All = BottomRight | Bottom | BottomLeft | Left
 		// clang-format on
 	};
-	enum class GridCellType : u8 {
-		Interior,
-		Bottom,
-		Left,
-		Right,
-		BottomLeft
-	};
 	template <u8 V>
 	using u8_constant = std::integral_constant<u8, V>;
 
@@ -1802,22 +1817,155 @@ private:
 		u32 colorGroupSidelen = m_state.chunkGroupSidelen * 2;
 	}
 
-
-
 	// ================ Chunk Group Processing ================
+	/**
+	 * --- Recursive Descent ---
+	 * The goal of recursive descent is to maximize the region iterated with
+	 * ZGrid order of the edge chunk groups.
+	 * Since ZGrid order does not have a clean presentation of edges that
+	 * row-major has, the general multi-iteration approach is flawed here.
+	 * Recursive Descent solve the problem by taking advantage of the recursive
+	 * nature of ZGrid, dividing the chunk group into 4 quadrants every level
+	 * of recursion, and emit the chunk update at primitive chunk group size.
+	 * Each quadrant inherits the property of their parent. For example, the
+	 * bottomLeft quadrant of a bottomLeft chunk group is still bottomLeft; But
+	 * it's topRight quadrant becomes interior.
+	 */
 
-	/// @param index the index in m_gs.master.indexArray of the chunk group
-	void updateCollisionProcessChunkGroup_impl(u32 index) {
+	/// @param index in gs.master.indexArray of the bottomLeft chunk of the
+	///              chunk group
+	template <u8 GCT>
+	void updateCollisionChunkGroup_impl(u32 index) {
+		updateCollisionChunkGroupQuadrant_impl<GCT>(
+		    Quadrant(index, m_state.chunkGroupSidelen));
+	}
+
+	// ---------------- Utility ----------------
+
+	struct Quadrant {
+		u32 index; // ZGrid index
+		u32 sidelen;
+	};
+
+	// assuming q is not primitive
+	// quadrants are ordered in ZGrid order, not classic quadrant order
+	std::array<Quadrant, 4> updateCollisionChunkGroupFindQuadrants_impl(Quadrant q) {
+		u32 half = q.sidelen / 2;
+		u32 xComponent = tx::ZGridIndexComponentX(q.index);
+		u32 yComponent = tx::ZGridIndexComponentY(q.index);
+		u32 xComponentAdv = tx::ZGridIndexComponentAddX(q.index, half); // mid-point
+		u32 yComponentAdv = tx::ZGridIndexComponentAddY(q.index, half); // mid-point
+		return { Quadrant{ q.index, half },
+		         Quadrant{ xComponentAdv | yComponent, half },
+		         Quadrant{ xComponent | yComponentAdv, half },
+		         Quadrant{ xComponentAdv | yComponentAdv, half } };
 	}
 
 	// ---------------- Recursive Descent ----------------
 
+	// recursion node
+	template <u8 GCT>
+	void updateCollisionChunkGroupQuadrant_impl(Quadrant q) {
+		if constexpr (GCT == GridCellType::Interior) {
+			updateCollisionChunkGroupInterior_impl(q);
+			return;
+		}
+
+		// primitive check
+		if (q.sidelen == 2) {
+			updateCollisionChunkGroupPrimitive_impl<GCT>(q);
+			return;
+		}
+
+		// recursive descent
+		auto [bl, br, tl, tr] = updateCollisionChunkGroupFindQuadrants_impl(q);
+		// clang-format off
+		if        constexpr (GCT == (GridCellType::Bottom | GridCellType::Left )) {
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom | GridCellType::Left >(bl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom                      >(br);
+			updateCollisionChunkGroupQuadrant_impl<                       GridCellType::Left >(tl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tr);
+		} else if constexpr (GCT == (GridCellType::Bottom | GridCellType::Right)) {
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom                      >(bl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom | GridCellType::Right>(br);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tl);
+			updateCollisionChunkGroupQuadrant_impl<                       GridCellType::Right>(tr);
+		} else if constexpr (GCT == (GridCellType::Top    | GridCellType::Left )) {
+			updateCollisionChunkGroupQuadrant_impl<                       GridCellType::Left >(bl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(br);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top    | GridCellType::Left >(tl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top                         >(tr);
+		} else if constexpr (GCT == (GridCellType::Top    | GridCellType::Right)) {
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(bl);
+			updateCollisionChunkGroupQuadrant_impl<                       GridCellType::Right>(br);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top                         >(tl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top    | GridCellType::Right>(tr);
+		} else if constexpr (GCT == GridCellType::Left  ) {
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Left                        >(bl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(br);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Left                        >(tl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tr);
+		} else if constexpr (GCT == GridCellType::Bottom) {
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom                      >(bl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Bottom                      >(br);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tr);
+		} else if constexpr (GCT == GridCellType::Right ) {
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(bl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Right                       >(br);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(tl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Right                       >(tr);
+		} else if constexpr (GCT == GridCellType::Top   ) {
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(bl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Interior                    >(br);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top                         >(tl);
+			updateCollisionChunkGroupQuadrant_impl<GridCellType::Top                         >(tr);
+		}
+		// clang-format on
+	}
+
+	// ---------------- Primitive Update ----------------
+	// dispatching the smallest sub quadrant of a chunk group
+	// The primitive is a 2x2 chunk group quadrant
+
+	void updateCollisionChunkGroupInterior_impl(Quadrant q) {
+		// ZGrid order iteration
+		// *This is what all of recursive descent is optimizing for.*
+		u32 end = q.index + sq(q.sidelen);
+		for (u32 i = q.index; i < end; i++) {
+			updateCollisionChunk_impl(i);
+		}
+	}
+
+	// assuming q is not interior
+	template <u8 GCT>
+	void updateCollisionChunkGroupPrimitive_impl(Quadrant q) {
+		// clang-format off
+		if        constexpr (GCT == (GridCellType::Left  | GridCellType::Bottom)) {
+			
+		} else if constexpr (GCT == (GridCellType::Left  | GridCellType::Top   )) {
+			
+		} else if constexpr (GCT == (GridCellType::Right | GridCellType::Bottom)) {
+			
+		} else if constexpr (GCT == (GridCellType::Right | GridCellType::Top   )) {
+			
+		} else if constexpr (GCT == GridCellType::Left  ) {
+
+		} else if constexpr (GCT == GridCellType::Bottom) {
+
+		} else if constexpr (GCT == GridCellType::Right ) {
+
+		} else if constexpr (GCT == GridCellType::Top   ) {
+
+		}
+		// clang-format on
+	}
 
 
 	// ================ Chunk Update ================
 
 	// DenNote: maybe pass pos all the way down?
-	/// @param index the index in the chunk.offsetArray of the chunk
+	/// @param index in gs.chunk.offsetArray of the chunk
 	///              This index is the morton code in master.indexArray
 	void updateCollisionChunk_impl(u32 index) {
 		u32 chunkOffset = gs.chunk.offsetArray[index];
@@ -2491,6 +2639,11 @@ private:
 inline void Engine::TaskGSChunkProcessorWorker::Argument::operator()() {
 	static_cast<Engine::GridSystem_impl::ChunkGrid_impl*>(chunkPtr)
 	    ->constructChunkProcessProcessorWorker_impl(contextIndex);
+}
+template <u8 GCT>
+inline void Engine::TaskCUProcessChunkGroup<GCT>::Argument::operator()() {
+	static_cast<Engine*>(enginePtr)
+	    ->updateCollisionChunkGroup_impl<GCT>(index);
 }
 
 } // namespace tx::ParticleDynamics
