@@ -61,11 +61,9 @@ public:
 
 	void update() { update_impl(); }
 
-	template <class Func>
+	template <std::invocable<std::span<const vec2>> Func>
 	void draw(Func&& f) {
-		f(m_state.objectCount, [this](std::span<vec2> buffer) {
-			draw_impl(buffer);
-		});
+		f(std::span(m_data.pos.data, m_data.pos.data + m_state.objectCount));
 	}
 
 public:
@@ -623,20 +621,6 @@ private:
 		}
 	};
 
-	template <class T>
-	struct TaskCopy {
-		struct Argument {
-			T* src;
-			u32 size;
-			T* dest;
-		};
-		template <class... Args>
-		void operator()(std::variant<Args...>& varg) {
-			Argument& arg = std::get<Argument>(varg);
-			std::memcpy(arg.dest, arg.src, arg.size * sizeof(T));
-		}
-	};
-
 	struct TaskFence {
 		struct Argument {
 			std::atomic<u32>* counter;
@@ -681,9 +665,7 @@ private:
 	    TaskCUProcessChunkGroup<GridDirection::Top | GridDirection::Left>,
 	    TaskCUProcessChunkGroup<GridDirection::Top | GridDirection::Right>,
 
-	    TaskPUWorker,
-
-	    TaskCopy<vec2>>;
+	    TaskPUWorker>;
 
 	template <class T>
 	using ThreadArgumentExtract_t = typename T::Argument;
@@ -765,20 +747,6 @@ private:
 		threadDispatchProcessAligned_impl(
 		    size, m_state.threadStatusCounter.get(),
 		    m_threads.size(), align, std::forward<Func>(f));
-	}
-
-private:
-	// ################ Rendering ################
-
-	void draw_impl(std::span<vec2> buffer) {
-		dispatchProcess_impl(
-		    m_state.objectCount, [this, buffer](u32 begin, u32 end) {
-			    threadAssignFenced_impl<TaskCopy<vec2>>(
-			        m_distor, m_state.threadStatusCounter.get(),
-			        TaskCopy<vec2>::Argument{
-			            m_data.pos.data + begin, end - begin,
-			            buffer.data() + begin });
-		    });
 	}
 
 private:

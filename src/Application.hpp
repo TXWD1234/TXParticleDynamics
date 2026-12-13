@@ -151,10 +151,7 @@ private:
 		dbre->drawLine(vec2{ 1.0f, 1.0f }, vec2{ -1.0f, 1.0f });
 
 		dbre->draw();
-
-		engine->draw([this](u32 size, std::invocable<std::span<vec2>> auto&& f) {
-			re->draw(size, std::forward<decltype(f)>(f));
-		});
+		engine->draw([this](std::span<const tx::vec2> _) { re->draw(_); });
 	}
 };
 

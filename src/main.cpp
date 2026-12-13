@@ -56,7 +56,7 @@ void benchmark() {
 	           duration, duration / 20000.0);
 }
 
-constexpr bool Benchmark = false;
+constexpr bool Benchmark = true;
 
 int main() {
 	if constexpr (Benchmark) {
