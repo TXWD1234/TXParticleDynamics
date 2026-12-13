@@ -62,7 +62,7 @@ public:
 public:
 	// ################ Main Loop Interface ################
 
-	void update() { update_impl(m_param.SubstepCount); }
+	void update() { update_impl(); }
 
 	template <std::invocable<std::span<const vec2>> Func>
 	void draw(Func&& f) {
@@ -81,20 +81,29 @@ public:
 		return m_state.objectCount - 1;
 	}
 
-	void applyImpulse(vec2 pos, f32 radius, f32 intensity) {
-		for (u32 i = 0; i < m_state.objectCount; i++) {
-			if (isColliding(m_data.pos[i], pos, radius)) {
-				vec2 nuv = tx::normalize(m_data.pos[i] - pos);
-				m_data.acc[i] += nuv * intensity;
-			}
-		}
+	// ================ Physics Update ================
+
+	struct PointGravity {
+		vec2 pos;
+		f32 strength;
+	};
+
+	struct UniformGravity {
+		vec2 acc;
+	};
+
+
+	void applyPointGravity(PointGravity arg) {
+		m_physicsInstructions.pointGravity.push_back(arg);
+	}
+	void applyUniformGravity(UniformGravity arg) {
+		m_physicsInstructions.uniformGravity.acc += arg.acc;
 	}
 
-	// default to clock-wise. set magnitude to negative for counter-clockwise
-	void applyRotationalForce(f32 magnitude, vec2 center = tx::Origin) {
-		for (u32 i = 0; i < m_state.objectCount; i++)
-			m_data.acc[i] += tx::rightPerp(tx::normalize(center - m_data.pos[i])) * magnitude;
-	}
+	/**
+	 * The extra public APIs are removed to achieve maximum performance on raw
+	 * test. However the engine is setup for any additional features.
+	 */
 
 private:
 	// ################ Runtime Data ################
@@ -107,7 +116,7 @@ private:
 		tx::AlternatingBufferOverlay<vec2> velBuffer;
 		tx::BasicSpan<vec2> pos;
 		tx::BasicSpan<vec2> vel;
-		tx::BasicSpan<vec2> acc;
+		// tx::BasicSpan<vec2> acc;
 		// std::vector<vec2> acc;
 		// std::vector<u32> ids; // ID of objects to adapt sorting
 	} m_data;
@@ -194,12 +203,14 @@ private:
 			    gs.memoryInitBuffers(generator);
 		    }));
 		memoryInitBufferData_impl();
+
+		m_physicsInstructions.pointGravity.reserve(4);
 	}
 	// local initialization for engin level buffers
 	void memoryInitBuffers_impl(StaticArenaGenerator& generator) {
 		memoryAllocParam_impl(generator, m_param.MaxEntityCount * 2, m_data.posBuffer, { 2 });
 		memoryAllocParam_impl(generator, m_param.MaxEntityCount * 2, m_data.velBuffer, { 2 });
-		memoryAllocBasic_impl(generator, m_param.MaxEntityCount, m_data.acc);
+		//memoryAllocBasic_impl(generator, m_param.MaxEntityCount, m_data.acc);
 	}
 	// post claim init
 	void memoryInitBufferData_impl() {
@@ -592,6 +603,20 @@ private:
 		}
 	};
 
+	struct TaskPUWorker {
+		struct Argument {
+			void operator()(u32 index);
+
+			void* enginePtr;
+			u32 begin, end;
+		};
+		template <class... Args>
+		void operator()(std::variant<Args...>& varg) {
+			Argument& arg = std::get<Argument>(varg);
+			for (u32 i = arg.begin; i < arg.end; i++) arg(i);
+		}
+	};
+
 	struct TaskFence {
 		struct Argument {
 			std::atomic<u32>* counter;
@@ -633,7 +658,9 @@ private:
 	    TaskCUProcessChunkGroup<GridDirection::Bottom | GridDirection::Left>,
 	    TaskCUProcessChunkGroup<GridDirection::Bottom | GridDirection::Right>,
 	    TaskCUProcessChunkGroup<GridDirection::Top | GridDirection::Left>,
-	    TaskCUProcessChunkGroup<GridDirection::Top | GridDirection::Right>>;
+	    TaskCUProcessChunkGroup<GridDirection::Top | GridDirection::Right>,
+
+	    TaskPUWorker>;
 
 	template <class T>
 	using ThreadArgumentExtract_t = typename T::Argument;
@@ -718,24 +745,73 @@ private:
 	}
 
 private:
-	// ################ Physics Logic Utility ################
+	// ################ Top Level Update ################
 
-	static bool isColliding(vec2 a, vec2 b, f32 dist) {
-		return lengthsq(a - b) < sq(dist);
-		//return sq(a.x - b.x) + sq(a.y - b.y) < sq(dist);
+	void update_impl() {
+		updatePhysics_impl();
+		updateGS_impl();
+		updateCollision_impl();
 	}
-	bool isColliding(u32 a, u32 b) {
-		return isColliding(m_data.pos[a], m_data.pos[b], m_param.ObjectRadius * 2);
+
+private:
+	// ################ Physics Update ################
+	// Physics effects (excluding collision as it's core logic, not effect)
+
+	// ================ Dispatch ================
+
+	struct {
+		// using std::vector here because instruction are not expected to exist
+		// in large quantity and have dynamic size.
+		std::vector<PointGravity> pointGravity;
+		UniformGravity uniformGravity;
+	} m_physicsInstructions;
+
+	// apply all physics effects and step integration
+	void updatePhysics_impl() {
+		// dispatch workers
+		dispatchProcess_impl(
+		    m_state.objectCount, [this](u32 begin, u32 end) {
+			    threadAssignFenced_impl<TaskPUWorker>(
+			        m_distor, m_state.threadStatusCounter.get(),
+			        TaskPUWorker::Argument{ this, begin, end });
+		    });
+
+		m_physicsInstructions.pointGravity.clear();
+		m_physicsInstructions.uniformGravity = {};
 	}
-	static f32 sub_abs_cap(f32 v, f32 sub) {
-		if (std::abs(v) < std::abs(sub)) return 0.0f;
-		return v - sub;
+
+	void updatePhysicsObject_impl(u32 index) {
+		// local cache
+		vec2 acc = {};
+		vec2 pos = m_data.pos[index];
+		vec2 vel = m_data.vel[index];
+
+		updatePhysicsPointGravity_impl(pos, vel, acc);
+		updatePhysicsUniformGravity_impl(pos, vel, acc);
+		updatePhysicsIntegrate_impl(pos, vel, acc);
+
+		// write back
+		m_data.pos[index] = pos;
+		m_data.vel[index] = vel;
 	}
-	static vec2 applyAirResistance(vec2 vel) {
-		vec2 uv = normalize(vel);
-		return vec2(sub_abs_cap(vel.x, uv.x * 0.0002f),
-		            sub_abs_cap(vel.y, uv.y * 0.0002f));
+
+	// ================ Physics ================
+
+	void updatePhysicsPointGravity_impl(vec2& pos, vec2&, vec2& acc) {
+		for (const PointGravity& i : m_physicsInstructions.pointGravity) {
+			vec2 nuv = tx::normalize(i.pos - pos);
+			acc += i.strength * nuv;
+		}
 	}
+	void updatePhysicsUniformGravity_impl(vec2& pos, vec2& vel, vec2& acc) {
+		acc += m_physicsInstructions.uniformGravity.acc;
+	}
+
+	void updatePhysicsIntegrate_impl(vec2& pos, vec2& vel, vec2 acc) {
+		vel = vel * m_config.Friction + acc;
+		pos += vel;
+	}
+
 
 private:
 	// ################ Grid System ################
@@ -2558,37 +2634,9 @@ private:
 		    cell.begin, cell.end, neighbor.begin, neighbor.end);
 	}
 
-
-private:
-	// ################ Logic Implementation ################
-
-	void update_impl(u32 substep) {
-		f32 dt = 1.0f / static_cast<f32>(substep);
-		while (substep--) {
-			updateGravity_impl(tx::Origin);
-			updateObject_impl(dt);
-
-			//checkGSValid_impl(); // DevNote: debug
-			updateGS_impl();
-			updateCollision_impl();
-
-			//// find kenetic energy sum
-			//f32 acc = 0.0;
-			//for (u32 i = 0; i < m_state.objectCount; i++) {
-			//	acc += tx::lengthsq(findVel_impl(i));
-			//}
-			//std::cout << counter++ << "\t" << std::fixed << std::setprecision(7) << acc * 0.5f << '\n';
-		}
-		// custom black hole logic
-		//for (u32 i = 0; i < m_state.objectCount; i++) {
-		//	if (isColliding(tx::Origin, m_data.pos[i], 0.01f)) {
-		//		m_data.pos[i] = vec2(1024.0f, 1024.0f);
-		//	}
-		//}
-	}
-
 private:
 	// ################ Core Physics ################
+	// *The almighty solver.*
 
 	// Collision Solver, the core physics logic
 	void solveCollision_impl(vec2& pos, vec2& vel, u32 other) {
@@ -2636,69 +2684,6 @@ private:
 		// //std::cout << "After: " << (sq(findVel_impl(a)) + sq(findVel_impl(b))) * 0.5f << ' ';
 		// //std::cout << '\n';
 	}
-
-	// ================ Update Verlet ================
-
-	bool lastIsPositive = true;
-	u32 intervalCounter = 0;
-	void updateObject_impl(f32) {
-		for (u32 i = 0; i < m_state.objectCount; i++) {
-			m_data.vel[i] = m_data.vel[i] * m_config.Friction + m_data.acc[i];
-			m_data.pos[i] += m_data.vel[i];
-
-			//std::cout << vel + m_data.acc[i] * sq(dt) << ' ';
-			//if (lastIsPositive) {
-			//	if (delta.x < 0 && delta.y < 0) {
-			//		lastIsPositive = false;
-			//		std::cout << "Positive extreme: " << m_data.prevPos[i]
-			//		          << "Interval: " << intervalCounter << '\n';
-			//		intervalCounter = 0;
-			//	}
-			//} else {
-			//	if (delta.x >= 0 && delta.y >= 0) {
-			//		lastIsPositive = true;
-			//		std::cout << "Negative extreme: " << m_data.prevPos[i]
-			//		          << "Interval: " << intervalCounter << '\n';
-			//		intervalCounter = 0;
-			//	}
-			//}
-			//intervalCounter++;
-			m_data.acc[i] = tx::Origin;
-		}
-		//std::cout << '\n';
-	}
-
-	// ================ Update Gravity ================
-
-	void updateGravity_impl_bak(vec2 point) {
-		for (u32 i = 0; i < m_state.objectCount; i++) {
-			vec2 v = point - m_data.pos[i]; // Vector pointing toward origin
-			f32 dist = length(v);
-			m_data.acc[i] += v * (m_config.Gravity / std::sqrt(std::sqrt(dist)));
-		}
-		////std::cout << counter << '\n';
-	}
-	void updateGravity_impl(vec2 point) {
-		for (u32 i = 0; i < m_state.objectCount; i++) {
-			vec2 nuv = tx::normalize(point - m_data.pos[i]);
-			m_data.acc[i] += nuv * m_config.Gravity;
-		}
-	}
-	void updateGravity_impl_per() {
-		constexpr f32 eps2 = 0.05f * 0.05f; // Macro softening radius for 2.0x2.0 world
-		for (u32 i = 0; i < m_state.objectCount; i++) {
-			// calculate the gravitational acceleration of i
-			for (u32 j = 0; j < m_state.objectCount; j++) {
-				if (i == j) continue;
-				vec2 delta = m_data.pos[j] - m_data.pos[i];
-				f32 dist2 = lengthsq(delta);
-				// also guards i == j
-				//if (dist2 <= sq(m_param.ObjectRadius * 2.0)) continue;
-				vec2 nuv = normalize(delta);
-				m_data.acc[i] += nuv * (m_config.Gravity / (dist2 + eps2));
-			}
-		}
-	}
 };
 
 inline void Engine::TaskGSChunkProcessorWorker::Argument::operator()() {
@@ -2709,6 +2694,10 @@ template <u8 GCT>
 inline void Engine::TaskCUProcessChunkGroup<GCT>::Argument::operator()() {
 	static_cast<Engine*>(enginePtr)
 	    ->updateCollisionChunkGroup_impl<GCT>(index);
+}
+inline void Engine::TaskPUWorker::Argument::operator()(u32 index) {
+	static_cast<Engine*>(enginePtr)
+	    ->updatePhysicsObject_impl(index);
 }
 
 } // namespace tx::ParticleDynamics
