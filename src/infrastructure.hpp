@@ -486,11 +486,11 @@ constexpr uvec2 ZGridToPos(u32 index) {
 	return impl::ZGridIndexComponentAdd<ZGridMaskX>(index, val);
 }
 [[nodiscard]] constexpr u32 ZGridIndexComponentAddY(u32 index, u32 val) {
-	val = ZGridToComponentX(val); // auto spread for public api
+	val = ZGridToComponentY(val); // auto spread for public api
 	return impl::ZGridIndexComponentAdd<ZGridMaskY>(index, val);
 }
 [[nodiscard]] constexpr u32 ZGridIndexComponentSubX(u32 index, u32 val) {
-	val = ZGridToComponentY(val); // auto spread for public api
+	val = ZGridToComponentX(val); // auto spread for public api
 	return impl::ZGridIndexComponentSub<ZGridMaskX>(index, val);
 }
 [[nodiscard]] constexpr u32 ZGridIndexComponentSubY(u32 index, u32 val) {
@@ -739,7 +739,7 @@ public:
 	template <class T>
 	DynamicArenaOverlay(std::span<T> buffer, Config config = Config{})
 	    : DynamicArenaOverlay(buffer.data(),
-		                      static_cast<u32>(buffer.size() + sizeof(T)),
+		                      static_cast<u32>(buffer.size_bytes() + sizeof(T)),
 		                      config) {}
 
 	DynamicArenaOverlay(const DynamicArenaOverlay& other) = default;

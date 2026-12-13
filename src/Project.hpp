@@ -655,6 +655,13 @@ private:
 
 	// assign with fences
 	template <class... Func>
+	static void threadAssign_impl(Distributor& distor,
+	                              auto... args) {
+		distor.assign<Func...>(args...);
+	}
+
+	// assign with fences
+	template <class... Func>
 	static void threadAssignFenced_impl(Distributor& distor,
 	                                    std::atomic<u32>* counter,
 	                                    auto... args) {
@@ -756,8 +763,8 @@ private:
 		    : m_context(
 		          [&]() {
 			          u32 aggregateSideCellCount =
-			              lastPowTwo(static_cast<u32>(std::ceil(1.0 / ObjectRadius)));
-			          u32 exponent = std::bit_width(aggregateSideCellCount);
+			              tx::lastPowTwo(static_cast<u32>(std::ceil(1.0 / ObjectRadius)));
+			          u32 exponent = std::bit_width(aggregateSideCellCount) - 1;
 			          u32 masterExp = findMasterExponent_impl(exponent);
 			          return Context_impl(
 			              threads, Distributor(threads), counter,
@@ -815,6 +822,7 @@ private:
 
 		void update(std::span<const vec2> posBuffer) {
 			master.update(posBuffer);
+			chunk.update();
 		}
 
 		void memoryInitBuffers(StaticArenaGenerator& generator) {
@@ -1893,10 +1901,9 @@ private:
 	// push a single chunk group
 	template <u8 GCT>
 	void updateCollisionPushTask_impl(u32 index) {
-		threadAssignFenced_impl<TaskCUProcessChunkGroup<GCT>>(
-		    m_distor, m_state.threadStatusCounter.get(),
-		    typename TaskCUProcessChunkGroup<GCT>::Argument{
-		        this, index });
+		threadAssign_impl<TaskCUProcessChunkGroup<GCT>>(
+		    m_distor, typename TaskCUProcessChunkGroup<GCT>::Argument{
+		                  this, index });
 	}
 
 	// ================ Chunk Group Processing ================
@@ -2064,8 +2071,8 @@ private:
 		u32 begin, end;
 	};
 	static Cell chunkCell(u16* chunk, u32 chunkBase, u32 index) {
-		return Cell{ chunkBase + chunk[index],
-		             chunkBase + chunk[index + 1] };
+		return Cell{ chunkBase + (index ? chunk[index - 1] : 0),
+		             chunkBase + chunk[index] };
 	}
 
 	// ---------------- Standard Chunk ----------------
@@ -2725,6 +2732,4 @@ inline void Engine::TaskCUProcessChunkGroup<GCT>::Argument::operator()() {
  * Collision Update:
  * - [P11] In chunk level, perform cell self solving with morton order first,
  *         then do neighbors, thus loading the entire chunk into cache linearly
- * - [P12] In recursive descent of chunk group, change primitive sidelen to 2
- *         to reduce branches at sidelen = 1
  */
