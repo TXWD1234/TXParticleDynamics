@@ -800,7 +800,7 @@ private:
 			acc += i.strength * nuv;
 		}
 	}
-	void updatePhysicsUniformGravity_impl(vec2& pos, vec2& vel, vec2& acc) {
+	void updatePhysicsUniformGravity_impl(vec2&, vec2&, vec2& acc) {
 		acc += m_physicsInstructions.uniformGravity.acc;
 	}
 
