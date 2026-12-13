@@ -213,11 +213,11 @@ private:
 
 	struct GridDirection {
 		// clang-format off
-		static constexpr u8 Interior = 1 << 0;
-		static constexpr u8 Left     = 1 << 1;
-		static constexpr u8 Bottom   = 1 << 2;
-		static constexpr u8 Right    = 1 << 3;
-		static constexpr u8 Top      = 1 << 4;
+		static constexpr u8 Interior = 0;
+		static constexpr u8 Left     = 1 << 0;
+		static constexpr u8 Bottom   = 1 << 1;
+		static constexpr u8 Right    = 1 << 2;
+		static constexpr u8 Top      = 1 << 3;
 		// clang-format on
 		static constexpr u8 All = Left | Bottom | Right | Top;
 	};
@@ -629,7 +629,11 @@ private:
 	    TaskCUProcessChunkGroup<GridDirection::Left>,
 	    TaskCUProcessChunkGroup<GridDirection::Bottom>,
 	    TaskCUProcessChunkGroup<GridDirection::Right>,
-	    TaskCUProcessChunkGroup<GridDirection::Top>>;
+	    TaskCUProcessChunkGroup<GridDirection::Top>,
+	    TaskCUProcessChunkGroup<GridDirection::Bottom | GridDirection::Left>,
+	    TaskCUProcessChunkGroup<GridDirection::Bottom | GridDirection::Right>,
+	    TaskCUProcessChunkGroup<GridDirection::Top | GridDirection::Left>,
+	    TaskCUProcessChunkGroup<GridDirection::Top | GridDirection::Right>>;
 
 	template <class T>
 	using ThreadArgumentExtract_t = typename T::Argument;
@@ -1778,8 +1782,121 @@ private:
 	 */
 
 	void updateCollision_impl() {
-		u32 sideColorGroupCount = m_state.sideChunkGroupCount / 2;
-		u32 colorGroupSidelen = m_state.chunkGroupSidelen * 2;
+		u32 xComponent = tx::ZGridToComponentX(m_state.chunkGroupSidelen);
+		u32 yComponent = tx::ZGridToComponentY(m_state.chunkGroupSidelen);
+
+		threadRunFencedProcess_impl(
+		    m_state.threadStatusCounter.get(), 1, [this]() {
+			    updateCollisionColorPass_impl<
+			        GridDirection::Bottom | GridDirection::Left>(0);
+		    });
+		threadRunFencedProcess_impl(
+		    m_state.threadStatusCounter.get(), 1, [this, xComponent]() {
+			    updateCollisionColorPass_impl<
+			        GridDirection::Bottom | GridDirection::Right>(xComponent);
+		    });
+		threadRunFencedProcess_impl(
+		    m_state.threadStatusCounter.get(), 1, [this, yComponent]() {
+			    updateCollisionColorPass_impl<
+			        GridDirection::Top | GridDirection::Left>(yComponent);
+		    });
+		threadRunFencedProcess_impl(
+		    m_state.threadStatusCounter.get(), 1, [this, xComponent, yComponent]() {
+			    updateCollisionColorPass_impl<
+			        GridDirection::Top | GridDirection::Right>(
+			        xComponent | yComponent);
+		    });
+	}
+	// Color passes are offseted by chunk group side length
+	/// @param offset offset of the first chunk group in first color group
+	template <u8 GCT>
+	void updateCollisionColorPass_impl(u32 offset) {
+		// *I know the component -> index -> component round trip is
+		// exceptionally stupid, but I refuse to give up the encapsulation.*
+		u32 xComponentBase = tx::ZGridIndexComponentX(offset);
+		u32 yComponent = tx::ZGridIndexComponentY(offset);
+
+		const u32 n = m_state.sideChunkGroupCount / 2; // color group count
+		// color group sidelen
+		const u32 cn = m_state.chunkGroupSidelen * 2;
+
+		auto incrementX = [cn](u32& component) {
+			component = tx::ZGridIndexComponentAddX(component, cn);
+		};
+		auto incrementY = [cn, &yComponent]() {
+			yComponent = tx::ZGridIndexComponentAddY(yComponent, cn);
+		};
+
+		{ // bottom row
+			u32 xComponent = xComponentBase;
+
+			updateCollisionPushTask_impl<
+			    (GCT & (GridDirection::Bottom | GridDirection::Left))>(
+			    xComponent | yComponent);
+			incrementX(xComponent);
+			for (u32 j = 1; j < n - 1; j++) {
+				updateCollisionPushTask_impl<(GCT & GridDirection::Bottom)>(
+				    xComponent | yComponent);
+				incrementX(xComponent);
+			}
+			updateCollisionPushTask_impl<
+			    (GCT & (GridDirection::Bottom | GridDirection::Right))>(
+			    xComponent | yComponent);
+
+			incrementY();
+		}
+		// main rows
+		for (u32 i = 1; i < n - 1; i++) {
+			u32 xComponent = xComponentBase;
+
+			// left
+			updateCollisionPushTask_impl<
+			    (GCT & GridDirection::Left)>(
+			    xComponent | yComponent);
+			incrementX(xComponent);
+			for (u32 j = 1; j < n - 1; j++) {
+				updateCollisionPushTask_impl<
+				    GridDirection::Interior>(
+				    xComponent | yComponent);
+				incrementX(xComponent);
+			}
+			// right
+			updateCollisionPushTask_impl<
+			    (GCT & GridDirection::Right)>(
+			    xComponent | yComponent);
+
+			incrementY();
+		}
+		{ // top row
+			u32 xComponent = xComponentBase;
+
+			// left
+			updateCollisionPushTask_impl<
+			    (GCT & (GridDirection::Top | GridDirection::Left))>(
+			    xComponent | yComponent);
+			incrementX(xComponent);
+			for (u32 j = 1; j < n - 1; j++) {
+				updateCollisionPushTask_impl<
+				    (GCT & GridDirection::Top)>(
+				    xComponent | yComponent);
+				incrementX(xComponent);
+			}
+			// right
+			updateCollisionPushTask_impl<
+			    (GCT & (GridDirection::Top | GridDirection::Right))>(
+			    xComponent | yComponent);
+		}
+
+		// insert fence
+		threadAssignFenced_impl<>(m_distor, m_state.threadStatusCounter.get());
+	}
+	// push a single chunk group
+	template <u8 GCT>
+	void updateCollisionPushTask_impl(u32 index) {
+		threadAssignFenced_impl<TaskCUProcessChunkGroup<GCT>>(
+		    m_distor, m_state.threadStatusCounter.get(),
+		    typename TaskCUProcessChunkGroup<GCT>::Argument{
+		        this, index });
 	}
 
 	// ================ Chunk Group Processing ================

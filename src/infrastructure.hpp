@@ -481,17 +481,21 @@ constexpr uvec2 ZGridToPos(u32 index) {
 [[nodiscard]] constexpr u32 ZGridIndexComponentY(u32 index) {
 	return impl::ZGridIndexComponent<ZGridMaskY>(index);
 }
-[[nodiscard]] constexpr u32 ZGridIndexComponentAddX(u32 index, u32 add) {
-	return impl::ZGridIndexComponentAdd<ZGridMaskX>(index, add);
+[[nodiscard]] constexpr u32 ZGridIndexComponentAddX(u32 index, u32 val) {
+	val = ZGridToComponentX(val); // auto spread for public api
+	return impl::ZGridIndexComponentAdd<ZGridMaskX>(index, val);
 }
-[[nodiscard]] constexpr u32 ZGridIndexComponentAddY(u32 index, u32 add) {
-	return impl::ZGridIndexComponentAdd<ZGridMaskY>(index, add);
+[[nodiscard]] constexpr u32 ZGridIndexComponentAddY(u32 index, u32 val) {
+	val = ZGridToComponentX(val); // auto spread for public api
+	return impl::ZGridIndexComponentAdd<ZGridMaskY>(index, val);
 }
-[[nodiscard]] constexpr u32 ZGridIndexComponentSubX(u32 index, u32 sub) {
-	return impl::ZGridIndexComponentSub<ZGridMaskX>(index, sub);
+[[nodiscard]] constexpr u32 ZGridIndexComponentSubX(u32 index, u32 val) {
+	val = ZGridToComponentY(val); // auto spread for public api
+	return impl::ZGridIndexComponentSub<ZGridMaskX>(index, val);
 }
-[[nodiscard]] constexpr u32 ZGridIndexComponentSubY(u32 index, u32 sub) {
-	return impl::ZGridIndexComponentSub<ZGridMaskY>(index, sub);
+[[nodiscard]] constexpr u32 ZGridIndexComponentSubY(u32 index, u32 val) {
+	val = ZGridToComponentY(val); // auto spread for public api
+	return impl::ZGridIndexComponentSub<ZGridMaskY>(index, val);
 }
 [[nodiscard]] constexpr u32 ZGridIndexComponentApplyX(u32 index, u32 x) {
 	return impl::ZGridIndexComponentApply<ZGridMaskX>(index, x);
