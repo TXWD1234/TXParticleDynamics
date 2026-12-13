@@ -5,15 +5,12 @@
 -- The initial parameter of the engine. Can only be set in configure.lua
 ---@class EngineParameter
 ---@field MaxEntityCount integer
----@field SubstepCount integer
 ---@field ObjectRadius number
 ---@field ThreadCount number
 
 -- The world configuration of the engine. Can be changed at any time
 ---@class EngineConfig
----@field Gravity number
 ---@field Friction number
----@field Restitution number
 ---@field CorrectionAlpha number
 
 -- The engine

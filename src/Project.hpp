@@ -30,15 +30,12 @@ namespace tx::ParticleDynamics {
 // all configuration that are required to construct the engine
 struct EngineParameters {
 	u32 MaxEntityCount = 10000;
-	u32 SubstepCount = 8;
 	u32 ThreadCount = 20;
 	f32 ObjectRadius = 0.008f;
 };
 // all configuration that are not required to construct the engine
 struct EngineConfig {
-	f32 Gravity = 0.0001f;
 	f32 Friction = 0.999f;
-	f32 Restitution = 0.9f;
 	f32 CorrectionAlpha = 0.8f;
 };
 

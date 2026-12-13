@@ -1,10 +1,7 @@
-pd.param.SubstepCount = 1
 pd.param.ObjectRadius = 0.0008
-pd.config.Gravity = 0.0000002
 --pd.config.Gravity = 0.00000001
 --pd.config.Gravity = 0.00004
 pd.param.MaxEntityCount = 1000000
-pd.config.Restitution = 1.0
 pd.config.Friction = 0.999
 pd.config.CorrectionAlpha = 0.8
 
