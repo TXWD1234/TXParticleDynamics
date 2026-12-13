@@ -101,9 +101,11 @@ public:
 		m_camUniform.sync(FMSubmiter{ fm }, FMSubmiter{ fm });
 	}
 
-	void draw(std::span<const vec2> data) {
-		m_posBuffer.sync(data, 0, FMSubmiter{ fm }, FMSubmiter{ fm });
-		dcm.instanceCount = data.size();
+	template <std::invocable<std::span<vec2>> Func>
+	void draw(u32 size, Func&& f) {
+		m_posBuffer.sync(size, 0, FMSubmiter{ fm }, FMSubmiter{ fm },
+		                 std::forward<Func>(f));
+		dcm.instanceCount = size;
 		draw_impl();
 	}
 

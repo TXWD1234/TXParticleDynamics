@@ -34,7 +34,8 @@ private:
 	RenderEngineConfig m_config;
 
 public:
-	void draw(std::span<const vec2> pos) { rr.draw(pos); }
+	template <std::invocable<std::span<vec2>> Func>
+	void draw(u32 size, Func&& f) { rr.draw(size, std::forward<Func>(f)); }
 	void update(GLFWwindow* window) {
 		cc.update(window, [this](tx::vec2 pos, tx::vec2 viewportScale, tx::f32 zoom) {
 			rr.updateCamera(pos, viewportScale, zoom);
