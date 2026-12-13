@@ -83,21 +83,11 @@ public:
 
 	// ================ Physics Update ================
 
-	struct PointGravity {
-		vec2 pos;
-		f32 strength;
-	};
-
-	struct UniformGravity {
-		vec2 acc;
-	};
-
-
-	void applyPointGravity(PointGravity arg) {
-		m_physicsInstructions.pointGravity.push_back(arg);
+	void applyPointGravity(vec2 pos, f32 strength) {
+		m_physicsInstructions.pointGravity.push_back({ pos, strength });
 	}
-	void applyUniformGravity(UniformGravity arg) {
-		m_physicsInstructions.uniformGravity.acc += arg.acc;
+	void applyUniformGravity(vec2 acc) {
+		m_physicsInstructions.uniformGravity.acc += acc;
 	}
 
 	/**
@@ -759,6 +749,13 @@ private:
 
 	// ================ Dispatch ================
 
+	struct PointGravity {
+		vec2 pos;
+		f32 strength;
+	};
+	struct UniformGravity {
+		vec2 acc;
+	};
 	struct {
 		// using std::vector here because instruction are not expected to exist
 		// in large quantity and have dynamic size.

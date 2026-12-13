@@ -22,9 +22,8 @@
 ---@field param EngineParameter
 ---@field createObject fun(x: number, y: number, initVelX: number, initVelY: number)
 ---@field createObject fun(x: number, y: number)
----@field applyImpulse fun(x: number, y: number, radius: number, intensity: number)
----@field applyRotationalForce fun(magnitude: number, x: number, y: number)
----@field applyRotationalForce fun(magnitude: number)
+---@field applyPointGravity fun(x: number, y: number, strength: number)
+---@field applyUniformGravity fun(accx: number, accy: number)
 
 ---@type ParticleDynamicsEngine
 pd = {}

@@ -92,18 +92,16 @@ void LuaApplication::exposeEngine_impl(Engine* engine) {
 		    engine->createObject(
 		        { x, y }, { initVelX.value_or(0.0f), initVelY.value_or(0.0f) });
 	    };
-	m_impl->pd["applyImpulse"] =
+	m_impl->pd["applyPointGravity"] =
 	    [engine](
-	        tx::f32 x, tx::f32 y, tx::f32 radius, tx::f32 intensity) {
-		    engine->applyImpulse(
-		        { x, y }, radius, intensity);
+	        tx::f32 x, tx::f32 y, tx::f32 strength) {
+		    engine->applyPointGravity(
+		        { x, y }, strength);
 	    };
-	m_impl->pd["applyRotationalForce"] =
+	m_impl->pd["applyUniformGravity"] =
 	    [engine](
-	        tx::f32 magnitude,
-	        sol::optional<tx::f32> x, sol::optional<tx::f32> y) {
-		    engine->applyRotationalForce(
-		        magnitude, { x.value_or(0.0f), y.value_or(0.0f) });
+	        tx::f32 accx, tx::f32 accy) {
+		    engine->applyUniformGravity({ accx, accy });
 	    };
 }
 void LuaApplication::exposeEngineConfig_impl() {
