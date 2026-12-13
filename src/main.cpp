@@ -48,7 +48,7 @@ void benchmark() {
 		}
 		std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
 		double duration = std::chrono::duration<double, std::milli>(now - start).count();
-		std::print("{} / 20 | Average update time: {}ms", j, duration / (j * 1000 + 1000));
+		std::print("{} / 20 | Average update time: {}ms\n", j, duration / (j * 1000 + 1000));
 	}
 	std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
 	double duration = std::chrono::duration<double, std::milli>(end - start).count();

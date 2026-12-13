@@ -1,4 +1,4 @@
-pd.param.ObjectRadius = 0.0008
+pd.param.ObjectRadius = 0.0005
 --pd.config.Gravity = 0.00000001
 --pd.config.Gravity = 0.00004
 pd.param.MaxEntityCount = 1000000

@@ -886,6 +886,7 @@ private:
 			              tx::lastPowTwo(static_cast<u32>(std::ceil(1.0 / ObjectRadius)));
 			          u32 exponent = std::bit_width(aggregateSideCellCount) - 1;
 			          u32 masterExp = findMasterExponent_impl(exponent);
+			          //std::cout << exponent << ' ' << masterExp << '\n';
 			          return Context_impl(
 			              threads, Distributor(threads), counter,
 			              aggregateSideCellCount,
@@ -911,7 +912,7 @@ private:
 			case 7:  return 7u;  break;
 			case 8:  return 8u;  break; // gn == 256;   min radius = 0.001953126
 			case 9:  return 9u;  break; // gn == 512;   min radius = 0.000976563
-			case 10: return 8u;  break; // gn == 1024;  min radius = 0.000488282
+			case 10: return 7u;  break; // gn == 1024;  min radius = 0.000488282
 			case 11: return 8u;  break; // gn == 2048;  min radius = 0.000244141
 			case 12: return 8u;  break; // gn == 4096;  min radius = 0.000122071
 			case 13: return 9u;  break; // gn == 8192;  min radius = 0.000061036
