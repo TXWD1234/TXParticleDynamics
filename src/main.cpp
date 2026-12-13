@@ -54,10 +54,15 @@ void benchmark() {
 	           duration, duration / 20000.0);
 }
 
+constexpr bool Benchmark = true;
+
 int main() {
-	benchmark();
-	benchmark();
-	benchmark();
-	benchmark();
-	//return application();
+	if constexpr (Benchmark) {
+		benchmark();
+		benchmark();
+		benchmark();
+		benchmark();
+	} else {
+		return application();
+	}
 }

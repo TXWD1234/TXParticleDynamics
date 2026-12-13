@@ -292,6 +292,23 @@ private:
 		}
 	};
 
+	struct TaskGSMasterConstructSourceMeta {
+		struct Argument {
+			u32* src;
+			u32 size;
+			u32* dest;
+		};
+		template <class... Args>
+		void operator()(std::variant<Args...>& varg) {
+			Argument& arg = std::get<Argument>(varg);
+			u32 acc = 0;
+			for (u32 i = 0; i < arg.size; i++) {
+				acc += *(arg.src + i) != 0xFFFFFFFFu;
+			}
+			*arg.dest = acc;
+		}
+	};
+
 	struct TaskGSMasterConstructPrimarySortBucketIndex {
 		struct Argument {
 			u32 RadixDigit;
@@ -624,6 +641,7 @@ private:
 
 	    TaskGSMasterConstructSourceGridPos,
 	    TaskGSMasterConstructSourceCompose,
+	    TaskGSMasterConstructSourceMeta,
 	    TaskGSMasterConstructPrimarySortBucketIndex,
 	    TaskGSMasterConstructPrimarySortSort,
 	    TaskGSMasterConstructSecondarySortBucketElementCount,
@@ -1032,7 +1050,7 @@ private:
 			struct Data_impl {
 				// when reading names in here, add an imaginary "Array" suffix
 
-				SBuffer<u32> sourcePSABase;
+				SBuffer<u32> sourcePSABase; // inclusive psa
 				DBuffer<u32> sourceGridPosRaw;
 				DBuffer<u32> sourceGridPos;
 				DBuffer<u32> sourceObjectID;
@@ -1139,19 +1157,21 @@ private:
 				    });
 			}
 			void constructSourceMeta_impl() {
-				// DevNote: potential optimization: multi-thread
-				tx::distributePartitions(
-				    m_data.sourceGridPosRaw.count, m_context->threads.size(),
-				    [this](u32 begin, u32 end, u32 tIndex) {
-					    // count valid grid pos in range and construct psa
-					    tIndex++;
-					    u32 acc = 0;
-					    for (u32 i = begin; i < end; i++) {
-						    acc += m_data.sourceGridPosRaw.data[i] != u32{ 0xFFFFFFFF };
-					    }
-					    m_data.sourcePSABase.data[tIndex] =
-					        m_data.sourcePSABase.data[tIndex - 1] + acc;
+				dispatchProcess_impl(
+				    m_data.sourceGridPosRaw.count, [this](u32 begin, u32 end, u32 tIndex) {
+					    threadAssignFenced_impl<TaskGSMasterConstructSourceMeta>(
+					        m_context->distor, m_context->threadStatusCounter,
+					        TaskGSMasterConstructSourceMeta::Argument{
+					            m_data.sourceGridPosRaw.data + begin, end - begin,
+					            m_data.sourcePSABase.data + tIndex });
 				    });
+				u32 acc = 0;
+				for (u32 i = 0; i < m_data.sourcePSABase.size; i++) {
+					u32 old = acc;
+					acc += m_data.sourcePSABase[i];
+					m_data.sourcePSABase[i] = old;
+				}
+
 				m_data.sourceGridPos.count =
 				    m_data.sourcePSABase.data[m_data.sourcePSABase.size - 1];
 				m_data.sourceObjectID.count = m_data.sourceGridPos.count;
