@@ -595,7 +595,7 @@ private:
 
 	struct TaskPUWorker {
 		struct Argument {
-			void operator()(u32 index);
+			void operator()();
 
 			void* enginePtr;
 			u32 begin, end;
@@ -603,7 +603,7 @@ private:
 		template <class... Args>
 		void operator()(std::variant<Args...>& varg) {
 			Argument& arg = std::get<Argument>(varg);
-			for (u32 i = arg.begin; i < arg.end; i++) arg(i);
+			arg();
 		}
 	};
 
@@ -777,35 +777,67 @@ private:
 		m_physicsInstructions.uniformGravity = {};
 	}
 
-	void updatePhysicsObject_impl(u32 index) {
-		// local cache
-		vec2 acc = {};
-		vec2 pos = m_data.pos[index];
-		vec2 vel = m_data.vel[index];
+	void updatePhysicsWorker_impl(u32 begin, u32 end) {
+		// cached context
+		vec2* __restrict dataPos = m_data.pos.data;
+		vec2* __restrict dataVel = m_data.vel.data;
+		const f32 friction = m_config.Friction;
+		const vec2 uniformGravity = m_physicsInstructions.uniformGravity.acc;
+		const PointGravity* __restrict pointGravityArr = m_physicsInstructions.pointGravity.data();
+		const u32 pointGravitySize = m_physicsInstructions.pointGravity.size();
 
-		updatePhysicsPointGravity_impl(pos, vel, acc);
-		updatePhysicsUniformGravity_impl(pos, vel, acc);
-		updatePhysicsIntegrate_impl(pos, vel, acc);
+		if (pointGravitySize == 1) {
+			const PointGravity pointGravityPoint = *pointGravityArr;
 
-		// write back
-		m_data.pos[index] = pos;
-		m_data.vel[index] = vel;
+			for (u32 i = begin; i < end; i++) {
+				// local cache
+				vec2 acc = {};
+				vec2 pos = dataPos[i];
+				vec2 vel = dataVel[i];
+
+				updatePhysicsPointGravityPoint_impl(pos, vel, acc, pointGravityPoint);
+				updatePhysicsUniformGravity_impl(pos, vel, acc, uniformGravity);
+				updatePhysicsIntegrate_impl(pos, vel, acc, friction);
+
+				dataPos[i] = pos;
+				dataVel[i] = vel;
+			}
+			return;
+		}
+
+		for (u32 i = begin; i < end; i++) {
+			// local cache
+			vec2 acc = {};
+			vec2 pos = dataPos[i];
+			vec2 vel = dataVel[i];
+
+			updatePhysicsPointGravity_impl(pos, vel, acc, pointGravityArr, pointGravitySize);
+			updatePhysicsUniformGravity_impl(pos, vel, acc, uniformGravity);
+			updatePhysicsIntegrate_impl(pos, vel, acc, friction);
+
+			dataPos[i] = pos;
+			dataVel[i] = vel;
+		}
 	}
 
 	// ================ Physics ================
 
-	void updatePhysicsPointGravity_impl(vec2& pos, vec2&, vec2& acc) {
-		for (const PointGravity& i : m_physicsInstructions.pointGravity) {
-			vec2 nuv = tx::normalize(i.pos - pos);
-			acc += i.strength * nuv;
-		}
+	void updatePhysicsPointGravity_impl(
+	    vec2& pos, vec2& vel, vec2& acc, const PointGravity* __restrict arr, u32 count) {
+		for (u32 i = 0; i < count; i++)
+			updatePhysicsPointGravityPoint_impl(pos, vel, acc, arr[i]);
 	}
-	void updatePhysicsUniformGravity_impl(vec2&, vec2&, vec2& acc) {
-		acc += m_physicsInstructions.uniformGravity.acc;
+	void updatePhysicsPointGravityPoint_impl(
+	    vec2& pos, vec2&, vec2& acc, const PointGravity& point) {
+		vec2 nuv = tx::normalize(point.pos - pos);
+		acc += point.strength * nuv;
+	}
+	void updatePhysicsUniformGravity_impl(vec2&, vec2&, vec2& acc, vec2 gravityAcc) {
+		acc += gravityAcc;
 	}
 
-	void updatePhysicsIntegrate_impl(vec2& pos, vec2& vel, vec2 acc) {
-		vel = vel * m_config.Friction + acc;
+	void updatePhysicsIntegrate_impl(vec2& pos, vec2& vel, vec2 acc, f32 friction) {
+		vel = vel * friction + acc;
 		pos += vel;
 	}
 
@@ -2692,9 +2724,9 @@ inline void Engine::TaskCUProcessChunkGroup<GCT>::Argument::operator()() {
 	static_cast<Engine*>(enginePtr)
 	    ->updateCollisionChunkGroup_impl<GCT>(index);
 }
-inline void Engine::TaskPUWorker::Argument::operator()(u32 index) {
+inline void Engine::TaskPUWorker::Argument::operator()() {
 	static_cast<Engine*>(enginePtr)
-	    ->updatePhysicsObject_impl(index);
+	    ->updatePhysicsWorker_impl(begin, end);
 }
 
 } // namespace tx::ParticleDynamics

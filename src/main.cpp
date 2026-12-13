@@ -46,15 +46,18 @@ void benchmark() {
 		for (u32 i = 0; i < 100; i++) {
 			engine->update();
 		}
-		std::print("{} / 200 finished.\n", j);
+		//std::print("{} / 200 finished.\n", j);
 	}
 	std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
 	double duration = std::chrono::duration<double, std::milli>(end - start).count();
-	std::print("Simulation completed in {}ms, with average update time of {}ms",
+	std::print("Simulation completed in {}ms, with average update time of {}ms\n",
 	           duration, duration / 20000.0);
 }
 
 int main() {
+	benchmark();
+	benchmark();
+	benchmark();
 	benchmark();
 	//return application();
 }
