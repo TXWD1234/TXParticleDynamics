@@ -38,6 +38,7 @@ struct EngineConfig {
 	bool BorderEnabled = false;
 	f32 Friction = 0.999f;
 	f32 CorrectionAlpha = 0.8f;
+	f32 BorderRestitution = 1.0f;
 };
 
 class Engine {
@@ -803,6 +804,7 @@ private:
 		const u32 pointGravitySize = m_physicsInstructions.pointGravity.size();
 		const bool BorderEnabled = m_config.BorderEnabled;
 		const f32 worldBorder = 1.0f - m_param.ObjectRadius - tx::epsilon;
+		const f32 borderRestitution = m_config.BorderRestitution;
 
 		if (pointGravitySize == 1) {
 			const PointGravity pointGravityPoint = *pointGravityArr;
@@ -818,8 +820,8 @@ private:
 				updatePhysicsIntegrate_impl(pos, vel, acc, friction);
 
 				if (BorderEnabled) {
-					vel.x = std::abs(pos.x) > worldBorder ? -vel.x : vel.x;
-					vel.y = std::abs(pos.y) > worldBorder ? -vel.y : vel.y;
+					vel.x = std::abs(pos.x) > worldBorder ? -vel.x * borderRestitution : vel.x;
+					vel.y = std::abs(pos.y) > worldBorder ? -vel.y * borderRestitution : vel.y;
 					pos.x = std::clamp(pos.x, -worldBorder, worldBorder);
 					pos.y = std::clamp(pos.y, -worldBorder, worldBorder);
 				}
@@ -841,8 +843,8 @@ private:
 			updatePhysicsIntegrate_impl(pos, vel, acc, friction);
 
 			if (BorderEnabled) {
-				vel.x = std::abs(pos.x) > worldBorder ? -vel.x : vel.x;
-				vel.y = std::abs(pos.y) > worldBorder ? -vel.y : vel.y;
+				vel.x = std::abs(pos.x) > worldBorder ? -vel.x * borderRestitution : vel.x;
+				vel.y = std::abs(pos.y) > worldBorder ? -vel.y * borderRestitution : vel.y;
 				pos.x = std::clamp(pos.x, -worldBorder, worldBorder);
 				pos.y = std::clamp(pos.y, -worldBorder, worldBorder);
 			}
@@ -1086,6 +1088,7 @@ private:
 
 			void initState_impl() {
 				m_state.RadixBucketCount = m_context->MasterSideCellCount;
+				//std::cout << 2.0f / m_context->MasterSideCellCount;
 				m_state.RadixDigit = std::bit_width(m_context->MasterSideCellCount - 1);
 			}
 
@@ -1498,6 +1501,12 @@ private:
 				u32 chunkCount = 0, chunkSize = 0, threadCount = 0;
 			} m_source;
 
+			struct State_impl {
+				// arena construction state
+				u8* arenaPtr;
+				u32 arenaSize;
+			} m_state;
+
 		private:
 			// ================ Intermediate Data ================
 
@@ -1648,8 +1657,10 @@ private:
 				size -= static_cast<u32>(bufferAligned - buffer);
 				buffer = bufferAligned;
 
-				DynamicArenaOverlay arena(buffer + contextAggregateFootprint,
-				                          size - contextAggregateFootprint);
+				m_state.arenaPtr = buffer + contextAggregateFootprint;
+				m_state.arenaSize = size - contextAggregateFootprint;
+
+				DynamicArenaOverlay arena = initArenaConstruct_impl();
 				for (u32 i = 0; i < m_source.threadCount; i++) {
 					initAssignProcessor_impl(
 					    m_processorContextArray[i],
@@ -1674,10 +1685,20 @@ private:
 				// assigned by spill buffer's request
 			}
 
+			// ---------------- Arena Construction ----------------
+			// per update as the memory of the arena is being overwritten every
+			// update
+
+			DynamicArenaOverlay initArenaConstruct_impl() {
+				return DynamicArenaOverlay(
+				    m_state.arenaPtr, m_state.arenaSize);
+			}
+
 			// ---------------- Construct ----------------
 
 			// global, per construct
 			void initConstruct_impl() {
+				initArenaConstruct_impl();
 				initConstructCollectValidChunk_impl();
 				initConstructConstructMeta_impl();
 				initConstructProcessors_impl();
@@ -1755,6 +1776,14 @@ private:
 			void construct_impl() {
 				initConstruct_impl();
 				constructChunkProcess_impl();
+				uninitProcessorContext_impl();
+			}
+
+			void uninitProcessorContext_impl() {
+				for (ProcessorContext_impl& c : m_processorContextArray) {
+					c.data.resultDestBuffer->clearCache();
+					c.data.sourceGridIndexBuffer->clearCache();
+				}
 			}
 
 		private:
@@ -1811,6 +1840,7 @@ private:
 				u32 size = chunkSize(chunkIndex);
 
 				f32 chunkSideLen = 2.0f / m_context->MasterSideCellCount;
+
 				// center of the chunk
 				vec2 chunkPos = tx::worldToNDC(vec2(tx::ZGridToPos(chunkIndex)),
 				                               m_context->MasterSideCellCount) +

@@ -6,7 +6,7 @@ pd.config.Friction = 0.999
 pd.config.CorrectionAlpha = 0.8
 pd.config.BorderEnabled = true
 
-ObjectCount = 1300000
+ObjectCount = 1000000
 
 math.randomseed(65536)
 function rand(min, max)

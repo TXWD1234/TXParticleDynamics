@@ -814,6 +814,66 @@ The next thing to determine is how to treat the edge cases:
 What I am thinking is a dedicated function for each world edge, hard coded instead of dynamically branched.
 Another question: update edge first or last?
 
+---
+## Top level dispatch
+For top level dispatch of chunk groups, i think just doing row-major scan is the optimal. Since the number of chunk groups are so few and the scale is so big it hardly even worth thinking about memory sequence. Besides, top level dispatch need to manage the state of all directions, thus having no upstream direction information, so recursion don't work either.
+
+## Chunk group
+What follows is the second level chunk dispatch per chunk group, specifically the edge chunk groups. I am thinking about doing the same thing as top level - use row-column dispatch instead of morton, but since this is relatively deeper and is at the point where we actually care about memory, an optimization would be only to sacrifice the quadrents that have edge cells, and use normal morton dispatch for other quadrents that don't. since morton grid is inherently fractal thus unlimitedly recursive until primitive, there's zero overhead doing that.
+i am actually also thinking about a second level savior: instead of sacrificing the entire quadrent, can we divide the quadrent even further? but that then introduces the problem of: when do we stop and how do we know when to stop?
+Okay, since the morton grid recurse infinitely until primitive, we can just stop at primitive. But that stop check is still a branch though... but since it is only the edges paying this fee it is almost negligible.
+For each chunk group I can encode the direction in template and use if constexpr to dispatch the direction of the quadrants, so there are absolute no runtime branches. though that's going to be a giant if constexpr chain...
+Also, an optimization would be to instead of stoping at primitive, stop at 2x2 primitive and manually dispatch those, saving 1 branch per primitive.
+
+## Chunk - inter chunk update
+Ahhh there's another problem, because of course there is. the inter chunk cell update is still a problem... and since this time it is so microscale - this thing is percell - i absolutely cannot do recursion like I did for chunk group, let alone branching. what i am currently thinking is centralized lookup interface that finds the index array entry from a uvec2 parameter. doing so removes the branch, but it adds additional chunk lookup for the interior cells...
+but suddenly i am structed by inspiration: since the size of each chunk is fixed, can i precalculate the index of the edge cells and loop though that... but it's even more branching though...
+another wild idea: since each chunk only need to access a fixed strip of it's neighboring chunks, can i pre-fetch and cache the neighbor chunk's cells in a hashmap or something and just lookup from that?
+okay i actually have another fascinating idea: shift everything toward the positive direction, make a copy of the offseted, expanded chunk and include the neighbor chunk cells. I know shifting it by one cell is sufficient to encompass the neighbor cells, but that messes up the morton grid, so im shifting it by 2 cells. But no, that still messees up the morton grid since morton must start at 0, 0. scrap this.
+wait, what about having a local 2d array, storing the inter-chunk adjacent cells of each edge cells... since again the maximum size of a chunk is determined by hardware limit, and each edge cell can have at most 3 inter-chunk adjacent cell (im going to process that one corner manually outside of the loop), we can determine the size of the array at compile time, making the option of a stack array possible. 
+
+## 2026-12-13 22:39:16:<br>Category: Personal Journal<br>Topic: TXParticleDynamics: The Expected Miracle
+*As the benchmark result surpassed the expectation, one million objects slowly converge at the center of the screen. Staring at the run set of last day of development, I conclude the final completion of Project TXParticleDynamic.*
+It is almost poetic, *maybe it is poetic*, at the last day of development, the unreal goal of one million particles simulated at real time was achieved.
+> *"What I once thought was impossible is now impossiblt to be impossible."* 
+That was my intrinsical conclusion yesterday.
+And sure enough, the moment I've done all the planned optimization, the benchmark result told the miracle.
+**This, is an expected miracle.**
+
+Honestly, when I first started this project, I wasn't ready for such achievement.
+My first attempt, TXPhysicsEngine, only ended up at 40,000 objects. It also used 20 threads, ran on the exact same machine as the one I used right now to benchmark TXParticleDynamics. Back then I though that was already the limit of optimization.
+The researches I did, the open source projects I found online... none, had achieved more then 500,000 objects, let alone one million.
+And yet, me, how naive, set such a *impossible* target, advertising to reach the limit of CPU performance. *"It will probably be another project where I look back and say how naive."* I said so to myself.
+Because I wasn't expecting success, I wasn't expecting failure either. All of what I was concerning was to surpass the performance of my first engine, perhaps beat a few projects I saw online, and I'll be contented.
+With that mindset, I started the development. Terra's environment of: *"Build anything you want."* really encouraged me to take on a challange like this, and with the price of a new laptop propelling me, I survived the first self-doubting period.
+*Okay I was probably over stating the emotions, but what was true was that I never thought this is possible until very recently.*
+Getting the first review was genuinelly the most exciting thing I had that week. Having someone reacting and genuinelly being impressed by my project, in which that I am also proud of was a feeling way too fantastic that it drove me doing projects all the way since the first day I started programming. But this time what is even better is that the reviewer **actually looked at my code, and she actually understood and and pointed out a problem!** That is an experience I've never had before other then AI reviews. Genuine thank you to the almighty reviewer Cloveian here. Since then, a new message on slack always excites me.
+The first time I've seen a hope of achieveing that 1 million goal was the completion of the first grid system. Even though the number was still only 64000, it looked spectacular on the screen already. What is even more promising is that the entire grid system update took a measly 2% of the aggregate computational time. And after I profiled it, I immediately had a ton of optimizing ideas. That is when I started to realize that this engine might become incredibly fast in the future.
+After then, I was interrupted by other side tasks such as graphics refactor and the entire ExpressiVector project. That period really had cleared my brain, and I was able to see something I couldn't seen before: physics and memory bandwidth.
+Originally all I was concerning was raw computation.
+But what I've realized, *(from python)*, was that instead of doing things faster, doing less things is more effective. Originally I have to use multiple substeps to prevent the cluster from exploding, but what if I can cut that number of substeps? Remember, each substep is one entire update done each frame, and those updates aren't exactly cheap.
+So before optimizing the pipeline, I started optimizing the physics. And genuinelly that was the domain I struggle with. Overall I have not learned physics yet (I'm grade 10). But it is not the excuse of avoiding it. Remember, **Computer Scientist and Computer Engineer, I am proudly both.**
+I setup unit test, propose hypothesis, implement solvers, observe phenomenons, conclude theories... That week I was really just having a really good time investigating.
+However, my science self did not figure it out. Or say, he did not figure out a solution practical enough for me to implement.
+So the engineer part of me took the pragmatic solution and realized that gravity should scale with radius since their mass scales, so then... everything just works, flawlessly.
+Next, as for the second insight I couldn't see before: memory.
+To me optimizing memory was important, but that was only for the cache line. I've not think of one day that the mere throughput of memory would become my bottleneck.
+And with my hypothetical 1 million goal, the grid system index array took it's way. Therefore, I had to engineer an even more sophisticateed chunk grid system that dynamically skips empty chunks, thus preventing my L3 from blowing up.
+At the end, after all the refactors are done, I shall finally implement the ultimate pipeline: The Collision Update Pipeline.
+*It was the most conceptually complicated pipeline in the entire engine... or maybe I just forgot how horrifying that radix sort for grid sytsem was?*
+During that time I am already having the blur vision that this entire thing is going to be extremely fast - provided all the optimization I was making.
+I also learning numerous new optimizing techniques, such as variable caching and write back and yet even more branchless insights.
+It was yesterday evening when I finally finished the Collision Update pipeline. There were several bugs - but after I fixed it, I did the benchmark.
+The result was quite disappointing and yet also encouraging: 800,000 objects, 40 fps stable. That was not real time nor my goal. But tou know what is encouraging? the profiling result. Profiling showed that the collision update is only taking a tiny, Tiny 0.98%. That means, it is not my hyper-optimized pipeline being flawed, but instead something else.
+Sure enough, right next to the two tiny blocks of collision update and grid system construction, is the giant updateObject_impl, updateGravity_impl *(I'm describing the flamegraph here)* taking up a whopping 47% of computation.
+I smile at that. Why? Because I know that they are exactly the bottlenecks I desire: bottlenecks that are exceptionally easy to solve.
+And that's what Physics Update Refactor was for.
+After paralllelizing those 2 processes, the engine is finally completed.
+*As the benchmark result surpassed the expectation, one million objects slowly converge at the center of the screen. Staring at the run set of last day of development, I conclude the final completion of Project TXParticleDynamic.*
+> **In this world, some desire control, some desire miracle.**
+> **Ones desire control are always encountering the unexpected; Ones desire miracle are always disappointed by the expected.**
+> **TXParticleDynamics desire nothing, it's meaning of presence was to achieve the deserved glory.**
+> **TXParticleDynamics, is an expected miracle.**
 
 
 

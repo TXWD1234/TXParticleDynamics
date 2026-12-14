@@ -13,6 +13,7 @@
 ---@field BorderEnabled boolean
 ---@field Friction number
 ---@field CorrectionAlpha number
+---@field BorderRestitution number
 
 -- The engine
 ---@class ParticleDynamicsEngine

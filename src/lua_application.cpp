@@ -115,7 +115,8 @@ void LuaApplication::exposeEngineConfig_impl() {
 	    "EngineConfig",
 	    "BorderEnabled", &tx::ParticleDynamics::EngineConfig::BorderEnabled,
 	    "Friction", &tx::ParticleDynamics::EngineConfig::Friction,
-	    "CorrectionAlpha", &tx::ParticleDynamics::EngineConfig::CorrectionAlpha);
+	    "CorrectionAlpha", &tx::ParticleDynamics::EngineConfig::CorrectionAlpha,
+	    "BorderRestitution", &tx::ParticleDynamics::EngineConfig::BorderRestitution);
 
 	m_impl->lua.new_usertype<tx::ParticleDynamics::RenderEngineParameters>(
 	    "RenderEngineParameter");

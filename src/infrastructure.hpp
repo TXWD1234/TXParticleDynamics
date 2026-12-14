@@ -706,6 +706,10 @@ public:
 		}
 	}
 
+	void clearCache() {
+		if (m_alternativeBuffer) m_alternativeBuffer.reset();
+	}
+
 	std::span<T> use() {
 		return m_alternativeBuffer ?
 		           *m_alternativeBuffer :
@@ -739,7 +743,7 @@ public:
 	template <class T>
 	DynamicArenaOverlay(std::span<T> buffer, Config config = Config{})
 	    : DynamicArenaOverlay(buffer.data(),
-		                      static_cast<u32>(buffer.size_bytes() + sizeof(T)),
+		                      static_cast<u32>(buffer.size_bytes()),
 		                      config) {}
 
 	DynamicArenaOverlay(const DynamicArenaOverlay& other) = default;
