@@ -15,7 +15,7 @@ local bound = 0.3
 --pd.createObject( 0.7,  0.7)
 --pd.createObject( 0.6,  0.6)
 --pd.createObject( 0.5,  0.5)
---pd.createObject( 0.4,  0.4)
+--pd.createObject( range,  range)
 --pd.createObject( 0.3,  0.3)
 --pd.createObject( 0.2,  0.2)
 --pd.createObject( 0.1,  0.1)
@@ -23,7 +23,7 @@ local bound = 0.3
 --pd.createObject(-0.1, -0.1)
 --pd.createObject(-0.2, -0.2)
 --pd.createObject(-0.3, -0.3)
---pd.createObject(-0.4, -0.4)
+--pd.createObject(-range, -range)
 --pd.createObject(-0.5, -0.5)
 --pd.createObject(-0.6, -0.6)
 --pd.createObject(-0.7, -0.7)
@@ -42,7 +42,7 @@ local bound = 0.3
 -- pd.createObject( 0.08 * 2,  0.08 * 2)
 -- pd.createObject( 0.09 * 2,  0.09 * 2)
 
-for i = 1, 240000, 1 do
+for i = 1, ObjectCount, 1 do
 	pd.createObject(randCoord(1.0))
 end
 
