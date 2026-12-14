@@ -2747,17 +2747,17 @@ private:
 		// merged isColliding to avoid repeative computation of diff
 		if (!(dist2 < m_state.ObjectDiameter2)) return;
 
-		f32 dist = std::sqrt(dist2);
-		vec2 nuv = tx::normalize(diff, dist);
+		f32 dist;
+		vec2 nuv;
 
-		//if (dist2 > 1e-12f) [[likely]] {
-		//	dist = std::sqrt(dist2);
-		//	nuv = tx::normalize(diff, dist);
-		//} else {
-		//	// Exact overlap fallback: push apart along an arbitrary axis
-		//	dist = 0.0f;
-		//	nuv = vec2{ 1.0f, 0.0f };
-		//}
+		if (dist2 > 1e-12f) [[likely]] {
+			dist = std::sqrt(dist2);
+			nuv = tx::normalize(diff, dist);
+		} else {
+			// NaN fallback
+			dist = 0.0f;
+			nuv = vec2{ 0.70710678f, 0.70710678f }; // push on arbitrary axis
+		}
 
 		//vec2 relVel = m_data.vel[a] - m_data.vel[b]; // relative velocity
 		//f32 nRelVel = dot(relVel, nuv);
@@ -2793,6 +2793,53 @@ private:
 		// //std::cout << "RelVel After Impulse Application: " << findVel_impl(a) - findVel_impl(b) << ' ';
 		// //std::cout << "After: " << (sq(findVel_impl(a)) + sq(findVel_impl(b))) * 0.5f << ' ';
 		// //std::cout << '\n';
+	}
+
+	void solveCollision_implo(vec2& pos, vec2& vel, u32 other) {
+		vec2 otherPos = m_data.pos[other];
+		vec2 diff = pos - otherPos;
+		f32 dist2 = tx::lengthsq(diff);
+		if (!(dist2 < m_state.ObjectDiameter2)) return;
+
+		f32 dist;
+		vec2 nuv;
+		if (dist2 > 1e-12f) [[likely]] {
+			dist = std::sqrt(dist2);
+			nuv = diff * (1.0f / dist);
+		} else {
+			dist = 0.0f;
+			nuv = vec2{ 0.70710678f, 0.70710678f };
+		}
+
+		// 1. Positional correction
+		f32 overlap = (m_state.ObjectDiameter - dist) * 0.5f;
+		vec2 push = nuv * overlap;
+		pos += push;
+		m_data.pos[other] = otherPos - push;
+
+		// 2. Load otherVel once into a register
+		vec2 otherVel = m_data.vel[other];
+		f32 nRelVelBefore = tx::dot(vel - otherVel, nuv);
+
+		// 3. Base velocity change from CorrectionAlpha
+		f32 velPushScalar = overlap * m_config.CorrectionAlpha;
+
+		// 4. Algebraic shortcut: skip the 2nd dot() and combine the impulse
+		if (nRelVelBefore < 0.0f) {
+			f32 e = (nRelVelBefore < 0.00000008) ? 0.1f : 0.0f;
+			f32 targetRelVel = -e * nRelVelBefore;
+			f32 nRelVelAfter = nRelVelBefore + 2.0f * velPushScalar;
+			f32 deltaVel = targetRelVel - nRelVelAfter;
+
+			if (deltaVel > 0.0f) {
+				velPushScalar += deltaVel * 0.5f;
+			}
+		}
+
+		// 5. Single velocity write for both bodies
+		vec2 velPush = nuv * velPushScalar;
+		vel += velPush;
+		m_data.vel[other] = otherVel - velPush;
 	}
 };
 

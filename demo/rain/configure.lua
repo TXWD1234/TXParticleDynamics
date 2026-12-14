@@ -1,14 +1,15 @@
-pd.param.ObjectRadius = 0.0005
+pd.param.ObjectRadius = 0.0008
 --pd.config.Gravity = 0.00000001
 --pd.config.Gravity = 0.00004
 pd.param.MaxEntityCount = 1600000
-pd.config.Friction = 0.999
+pd.config.Friction = 0.95
 pd.config.CorrectionAlpha = 1.0
 pd.config.BorderEnabled = true
-pd.config.BorderRestitution = 0.1
+pd.config.BorderRestitution = 0.5
 
-ObjectCount = 1000000
+ObjectCount = 800000
 SpawnRate = 100
+YIncrement = 0.0001
 
 math.randomseed(65536)
 function rand(min, max)
