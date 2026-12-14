@@ -2,19 +2,19 @@
 **The Particle Physics Engine that reaches the limit of CPU computation.**
 
 # Performance Profile
-**1000000 objects** - 300 fps stable
-**1300000 objects** - 90 fps stable
+- **1000000 objects** - 300 fps stable
+- **1300000 objects** - 90 fps stable
 
 **Update duration:** 6.007ms average / update
 
 ## Why am I not getting the promised performance?
 ### 1. Hardware differece
 The test machine specs:
-**Host**: 83LY Legion Y7000 IRX10 
-**Kernel**: 7.3.5-arch1-1
-**CPU**: 13th Gen Intel i7-13650HX (20) @ 4.700GHz 
-**GPU**: NVIDIA GeForce RTX 5060 Max-Q / Mobile 
-**RAM**: 23744MiB
+- **Host**: 83LY Legion Y7000 IRX10 
+- **Kernel**: 7.3.5-arch1-1
+- **CPU**: 13th Gen Intel i7-13650HX (20) @ 4.700GHz 
+- **GPU**: NVIDIA GeForce RTX 5060 Max-Q / Mobile 
+- **RAM**: 23744MiB
 
 ### 2. Force hardware acceleration
 During my tests, I used a custom script to force the hardware to it's maximum limit.
