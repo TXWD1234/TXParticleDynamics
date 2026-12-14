@@ -4,6 +4,7 @@ pd.param.ObjectRadius = 0.0005
 pd.param.MaxEntityCount = 1600000
 pd.config.Friction = 0.999
 pd.config.CorrectionAlpha = 0.8
+pd.config.BorderEnabled = true
 
 ObjectCount = 1300000
 

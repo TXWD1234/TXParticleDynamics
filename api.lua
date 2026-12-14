@@ -10,6 +10,7 @@
 
 -- The world configuration of the engine. Can be changed at any time
 ---@class EngineConfig
+---@field BorderEnabled boolean
 ---@field Friction number
 ---@field CorrectionAlpha number
 

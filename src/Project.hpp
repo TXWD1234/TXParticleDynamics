@@ -35,6 +35,7 @@ struct EngineParameters {
 };
 // all configuration that are not required to construct the engine
 struct EngineConfig {
+	bool BorderEnabled = false;
 	f32 Friction = 0.999f;
 	f32 CorrectionAlpha = 0.8f;
 };
@@ -800,6 +801,8 @@ private:
 		const vec2 uniformGravity = m_physicsInstructions.uniformGravity.acc;
 		const PointGravity* __restrict pointGravityArr = m_physicsInstructions.pointGravity.data();
 		const u32 pointGravitySize = m_physicsInstructions.pointGravity.size();
+		const bool BorderEnabled = m_config.BorderEnabled;
+		const f32 worldBorder = 1.0f - m_param.ObjectRadius - tx::epsilon;
 
 		if (pointGravitySize == 1) {
 			const PointGravity pointGravityPoint = *pointGravityArr;
@@ -813,6 +816,13 @@ private:
 				updatePhysicsPointGravityPoint_impl(pos, vel, acc, pointGravityPoint);
 				updatePhysicsUniformGravity_impl(pos, vel, acc, uniformGravity);
 				updatePhysicsIntegrate_impl(pos, vel, acc, friction);
+
+				if (BorderEnabled) {
+					vel.x = std::abs(pos.x) > worldBorder ? -vel.x : vel.x;
+					vel.y = std::abs(pos.y) > worldBorder ? -vel.y : vel.y;
+					pos.x = std::clamp(pos.x, -worldBorder, worldBorder);
+					pos.y = std::clamp(pos.y, -worldBorder, worldBorder);
+				}
 
 				dataPos[i] = pos;
 				dataVel[i] = vel;
@@ -829,6 +839,13 @@ private:
 			updatePhysicsPointGravity_impl(pos, vel, acc, pointGravityArr, pointGravitySize);
 			updatePhysicsUniformGravity_impl(pos, vel, acc, uniformGravity);
 			updatePhysicsIntegrate_impl(pos, vel, acc, friction);
+
+			if (BorderEnabled) {
+				vel.x = std::abs(pos.x) > worldBorder ? -vel.x : vel.x;
+				vel.y = std::abs(pos.y) > worldBorder ? -vel.y : vel.y;
+				pos.x = std::clamp(pos.x, -worldBorder, worldBorder);
+				pos.y = std::clamp(pos.y, -worldBorder, worldBorder);
+			}
 
 			dataPos[i] = pos;
 			dataVel[i] = vel;
@@ -855,7 +872,6 @@ private:
 		vel = vel * friction + acc;
 		pos += vel;
 	}
-
 
 private:
 	// ################ Grid System ################

@@ -1,1 +1,1 @@
-pd.applyPointGravity(0, 0, 0.00000004)
+pd.applyPointGravity(0, 0, -0.00000004)
