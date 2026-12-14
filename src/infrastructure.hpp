@@ -1326,7 +1326,7 @@ public:
 		}
 		template <class T>
 		std::span<T> claim() {
-			u32 size = querySize() * sizeof(T);
+			u32 size = querySize();
 			return std::span(static_cast<T*>(claim()), size);
 		}
 

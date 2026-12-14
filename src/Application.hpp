@@ -17,6 +17,13 @@ using namespace tx::primitives;
 
 class Application {
 private:
+	struct TerminateGLFW {
+		~TerminateGLFW() {
+			glfwTerminate();
+		}
+	} m_glfwTerminator;
+
+private:
 	struct UpdateFunc {
 		Application* ptr;
 		inline void operator()() {
@@ -61,9 +68,6 @@ public:
 		if (!initGLAD()) return;
 		if (!init()) return;
 		m_valid = 1;
-	}
-	~Application() {
-		glfwTerminate();
 	}
 
 	void run() { framework->run(); }

@@ -835,7 +835,7 @@ wait, what about having a local 2d array, storing the inter-chunk adjacent cells
 ## 2026-12-13 22:39:16:<br>Category: Personal Journal<br>Topic: TXParticleDynamics: The Expected Miracle
 *As the benchmark result surpassed the expectation, one million objects slowly converge at the center of the screen. Staring at the run set of last day of development, I conclude the final completion of Project TXParticleDynamic.*
 It is almost poetic, *maybe it is poetic*, at the last day of development, the unreal goal of one million particles simulated at real time was achieved.
-> *"What I once thought was impossible is now impossiblt to be impossible."* 
+> *"What I once thought was impossible is now impossible to be impossible."* 
 That was my intrinsical conclusion yesterday.
 And sure enough, the moment I've done all the planned optimization, the benchmark result told the miracle.
 **This, is an expected miracle.**
@@ -853,7 +853,7 @@ After then, I was interrupted by other side tasks such as graphics refactor and 
 Originally all I was concerning was raw computation.
 But what I've realized, *(from python)*, was that instead of doing things faster, doing less things is more effective. Originally I have to use multiple substeps to prevent the cluster from exploding, but what if I can cut that number of substeps? Remember, each substep is one entire update done each frame, and those updates aren't exactly cheap.
 So before optimizing the pipeline, I started optimizing the physics. And genuinelly that was the domain I struggle with. Overall I have not learned physics yet (I'm grade 10). But it is not the excuse of avoiding it. Remember, **Computer Scientist and Computer Engineer, I am proudly both.**
-I setup unit test, propose hypothesis, implement solvers, observe phenomenons, conclude theories... That week I was really just having a really good time investigating.
+I setup unit test, propose hypotheses, implement solvers, observe phenomenons, conclude theories... That week I was really just having a really good time investigating.
 However, my science self did not figure it out. Or say, he did not figure out a solution practical enough for me to implement.
 So the engineer part of me took the pragmatic solution and realized that gravity should scale with radius since their mass scales, so then... everything just works, flawlessly.
 Next, as for the second insight I couldn't see before: memory.
@@ -872,7 +872,7 @@ After paralllelizing those 2 processes, the engine is finally completed.
 *As the benchmark result surpassed the expectation, one million objects slowly converge at the center of the screen. Staring at the run set of last day of development, I conclude the final completion of Project TXParticleDynamic.*
 > **In this world, some desire control, some desire miracle.**
 > **Ones desire control are always encountering the unexpected; Ones desire miracle are always disappointed by the expected.**
-> **TXParticleDynamics desire nothing, it's meaning of presence was to achieve the deserved glory.**
+> **TXParticleDynamics desire nothing, it's meaning of existance was to achieve the deserved glory.**
 > **TXParticleDynamics, is an expected miracle.**
 
 

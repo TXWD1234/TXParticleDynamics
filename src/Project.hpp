@@ -74,6 +74,8 @@ public:
 	EngineConfig& config() { return m_config; }
 
 	u32 createObject(vec2 pos, vec2 initVel = tx::Origin) {
+		if (m_state.objectCount >= m_param.MaxEntityCount) throw std::runtime_error(
+			"Failed to create object: Maximum entity count reached.");
 		m_data.pos[m_state.objectCount] = pos;
 		m_data.vel[m_state.objectCount] = initVel;
 		m_state.objectCount++;
@@ -758,6 +760,11 @@ private:
 		updatePhysics_impl();
 		updateGS_impl();
 		updateCollision_impl();
+
+		for (u32 i = 1; i < gs.master.indexArray.size - 1; i++) {
+			debugger.push(gs.master.indexArray[i + 1] - gs.master.indexArray[i], i);
+		}
+		debugger.conclude();
 	}
 
 private:
@@ -1225,10 +1232,10 @@ private:
 				    });
 
 				// random patch from Gemini
-				m_data.primarySortBucketIndex
-				    .data[m_context->threads.size() *
-					          m_state.RadixBucketCount +
-					      1] = m_data.sourceGridPos.count;
+				// m_data.primarySortBucketIndex
+				//     .data[m_context->threads.size() *
+				// 	          m_state.RadixBucketCount +
+				// 	      1] = m_data.sourceGridPos.count;
 			}
 			// sorting
 			void constructParimarySortSort_impl() {
@@ -1963,22 +1970,22 @@ private:
 		u32 yComponent = tx::ZGridToComponentY(m_state.chunkGroupSidelen);
 
 		threadRunFencedProcess_impl(
-		    m_state.threadStatusCounter.get(), 1, [this]() {
+		    m_state.threadStatusCounter.get(), m_threads.size(), [this]() {
 			    updateCollisionColorPass_impl<
 			        GridDirection::Bottom | GridDirection::Left>(0);
 		    });
 		threadRunFencedProcess_impl(
-		    m_state.threadStatusCounter.get(), 1, [this, xComponent]() {
+		    m_state.threadStatusCounter.get(), m_threads.size(), [this, xComponent]() {
 			    updateCollisionColorPass_impl<
 			        GridDirection::Bottom | GridDirection::Right>(xComponent);
 		    });
 		threadRunFencedProcess_impl(
-		    m_state.threadStatusCounter.get(), 1, [this, yComponent]() {
+		    m_state.threadStatusCounter.get(), m_threads.size(), [this, yComponent]() {
 			    updateCollisionColorPass_impl<
 			        GridDirection::Top | GridDirection::Left>(yComponent);
 		    });
 		threadRunFencedProcess_impl(
-		    m_state.threadStatusCounter.get(), 1, [this, xComponent, yComponent]() {
+		    m_state.threadStatusCounter.get(), m_threads.size(), [this, xComponent, yComponent]() {
 			    updateCollisionColorPass_impl<
 			        GridDirection::Top | GridDirection::Right>(
 			        xComponent | yComponent);
@@ -2065,7 +2072,9 @@ private:
 		}
 
 		// insert fence
-		threadAssignFenced_impl<>(m_distor, m_state.threadStatusCounter.get());
+		for (u32 i = 0; i < m_threads.size(); i++) {
+			threadAssignFenced_impl<>(m_distor, m_state.threadStatusCounter.get());
+		}
 	}
 	// push a single chunk group
 	template <u8 GCT>
@@ -2225,7 +2234,7 @@ private:
 	template <u8 Neighbors>
 	void updateCollisionChunk_impl(u32 index) {
 		u32 chunkOffset = gs.chunk.offsetArray[index];
-		if (chunkOffset == tx::InvalidU32)
+		if (chunkOffset == tx::InvalidU32 || gs.chunkSideCellCount() == 1)
 			updateCollisionChunkESC_impl<Neighbors>(index);
 		else
 			updateCollisionChunkStandard_impl(
@@ -2597,10 +2606,9 @@ private:
 
 		auto updateNeighbor = [this, begin, end](
 		                          u16* chunk, u32 chunkBase, u32 index) {
+			Cell cell = chunkCell(chunk, chunkBase, index);
 			updateCollisionCellNeighbor_impl(
-			    begin, end,
-			    chunkBase + chunk[index],
-			    chunkBase + chunk[index + 1]);
+			    begin, end, cell.begin, cell.end);
 		};
 		auto updateNeighborESC = [this, begin, end](u32 index) {
 			updateCollisionCellNeighbor_impl(
@@ -2737,10 +2745,19 @@ private:
 		vec2 diff = pos - m_data.pos[other];
 		f32 dist2 = tx::lengthsq(diff);
 		// merged isColliding to avoid repeative computation of diff
-		if (dist2 >= m_state.ObjectDiameter2) return;
+		if (!(dist2 < m_state.ObjectDiameter2)) return;
 
 		f32 dist = std::sqrt(dist2);
 		vec2 nuv = tx::normalize(diff, dist);
+
+		//if (dist2 > 1e-12f) [[likely]] {
+		//	dist = std::sqrt(dist2);
+		//	nuv = tx::normalize(diff, dist);
+		//} else {
+		//	// Exact overlap fallback: push apart along an arbitrary axis
+		//	dist = 0.0f;
+		//	nuv = vec2{ 1.0f, 0.0f };
+		//}
 
 		//vec2 relVel = m_data.vel[a] - m_data.vel[b]; // relative velocity
 		//f32 nRelVel = dot(relVel, nuv);

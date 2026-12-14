@@ -6,6 +6,7 @@
 #include "tx/graphics.h"
 #include "tx/impl/gl_core/fence_manager.hpp"
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <mutex>
 #include <ratio>
@@ -18,6 +19,7 @@ namespace tx::ParticleDynamics {
 
 inline struct Debugger {
 	Debugger() : start(std::chrono::steady_clock::now()) {}
+	~Debugger() { save("debug.txt"); }
 	const std::chrono::steady_clock::time_point start;
 
 	u32 now() const {
@@ -26,33 +28,48 @@ inline struct Debugger {
 		    std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
 	}
 
-	struct Argument {
-		f32 v;
+	u32 frame = 0;
+	u32 findex = tx::InvalidU32;
+	u32 sframe = 0;
+	u32 sfindex = tx::InvalidU32;
+
+
+	struct Data {
+		u32 max = 0;
+		u32 index = 0;
 	};
 
-	std::vector<Argument> data;
-	struct Data {
-		f32 max = 0.0f;
-		f32 mean = 0.0f;
-		u32 n = 0;
-	} data_;
+	std::vector<Data> data;
 	std::mutex mtx;
 
-	bool saved = false;
-	void push(f32 p) {
+	void push(u32 count, u32 index) {
 		//std::lock_guard<std::mutex> lock(mtx);
-		//data.push_back(arg);
+		//if (pushLimit_impl()) return;
+
+		if (count > frame) {
+			sfindex = findex;
+			findex = index;
+			sframe = frame;
+			frame = count;
+		}
+	}
+	bool saved = false;
+	bool pushLimit_impl() {
 		if (now() >= 20000000) {
 			if (!saved) {
 				saved = true;
 				save("debug.txt");
 			}
 			std::cout << "STOP\n";
-			return;
+			return true;
 		}
-		data_.max = std::max(p, data_.max);
-		data_.mean = (data_.mean * data_.n + p) / (data_.n + 1);
-		data_.n++;
+		return false;
+	}
+
+	void conclude() {
+		data.push_back({ frame, findex });
+		frame = 0;
+		findex = tx::InvalidU32;
 	}
 
 	void clear() {
@@ -60,12 +77,15 @@ inline struct Debugger {
 	}
 
 	void save(std::string_view filepath) {
-		std::ofstream ofs(filepath.data(), std::ios::app);
+		//std::ofstream ofs(filepath.data(), std::ios::app);
+		std::ofstream ofs(filepath.data());
 
-		ofs << "n = " << data_.n << '\n'
-		    << "max = " << data_.max << '\n'
-		    << "mean = " << data_.mean << '\n';
+		for (u32 i = 0; i < data.size(); i++) {
+			ofs << std::setw(16) << std::format("({})", data[i].index)
+			    << std::setw(6) << data[i].max << '\n';
+		}
 
+		data.clear();
 		ofs.close();
 	}
 

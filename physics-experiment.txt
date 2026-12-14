@@ -1,0 +1,64 @@
+substep 1, iteration 1
+n = 219627
+max = 0.00971807
+mean = 0.00227013
+
+substep 2, iteration 1
+n = 304959
+max = 0.00747001
+mean = 0.000554377
+
+substep 4, iteration 1
+n = 724195
+max = 0.0074626
+mean = 0.000122694
+
+substep 8, iteration 1
+n = 1275226
+max = 0.00746077
+mean = 3.21214e-05
+
+substep 16, iteration 1
+n = 1866037
+max = 0.00746029
+mean = 6.97258e-06
+
+substep 1, iteration 2
+n = 363113
+max = 0.00749962
+mean = 0.000991073
+
+substep 1, iteration 4
+n = 833793
+max = 0.00749962
+mean = 0.000462685
+
+substep 1, iteration 8
+n = 1698967
+max = 0.00749962
+mean = 0.000220806
+
+substep 1, iteration 16
+n = 3383334
+max = 0.00836764
+mean = 0.000110421
+
+substep 2, iteration 2
+n = 772178
+max = 0.00747001
+mean = 0.000222393
+
+substep 4, iteration 2
+n = 1546227
+max = 0.0074626
+mean = 5.75351e-05
+
+substep 2, iteration 4
+n = 1764005
+max = 0.00747001
+mean = 0.000108069
+
+substep 4, iteration 4
+n = 3533579
+max = 0.0074626
+mean = 2.76854e-05
