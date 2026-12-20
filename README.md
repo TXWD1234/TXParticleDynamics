@@ -85,6 +85,7 @@ glMakeTextureHandleNonResidentARB is null
 [FatalError]: Failed to init GLAD
 [FatalError]: Failed to init Application
 ```
+*Note that the program requires a GPU with OpenGL version at least 4.6 and with bindless texture support. NVIDIA GPUs are more prefered since the program was tested on such machine.*
 
 ## Pre-compiled binary
 *The pre-compiled binary attached is targeting Arch Linux x86_64 (7.2.7-arch1-1).*
@@ -101,6 +102,7 @@ glMakeTextureHandleNonResidentARB is null
 [FatalError]: Failed to init GLAD
 [FatalError]: Failed to init Application
 ```
+*Note that the program requires a GPU with OpenGL version at least 4.6 and with bindless texture support. NVIDIA GPUs are more prefered since the program was tested on such machine.*
 
 ## Adjust the config and Play around with the Lua API
 The engine exposes a set of Lua APIs that can be called in a lua script. Which means you can write you own script and experiment with the engine. Here's how to do it:
