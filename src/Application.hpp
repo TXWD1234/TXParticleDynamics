@@ -3,12 +3,13 @@
 #pragma once
 #include "Project.hpp"
 #include "tx/impl/io_file.hpp"
-#include "infrastructure.hpp"
+#include "tx/impl/framework/accessor.hpp"
+#include "tx/impl/framework/window.hpp"
 #include "render_engine.hpp"
 #include "lua_application.hpp"
-#include "utility.hpp"
 #include "tx/impl/geometry.hpp"
 #include "tx/json.h"
+#include "tx/game.h"
 #include <GLFW/glfw3.h>
 #include <iostream>
 #include <optional>
@@ -16,91 +17,46 @@
 using namespace tx::primitives;
 
 class Application {
-private:
-	struct TerminateGLFW {
-		~TerminateGLFW() {
-			glfwTerminate();
-		}
-	} m_glfwTerminator;
-
-private:
-	struct UpdateFunc {
-		Application* ptr;
-		inline void operator()() {
-			ptr->update();
-		}
-	};
-	struct RenderFunc {
-		Application* ptr;
-		inline void operator()() {
-			ptr->render();
-		}
-	};
-	std::optional<tx::RE::Framework<
-	    re::Mode::FixTickRate | re::Mode::PrintFrameRate,
-	    UpdateFunc, RenderFunc>>
-	    framework;
-
-	bool initGLFW() {
-		std::cout << "Initializing GLFW...\n";
-		if (!glfwInit()) {
-			std::cerr << "[FatalError]: Failed to init GLFW\n";
-			return false;
-		}
-		return true;
-	}
-	bool initGLAD() {
-		std::cout << "Initializing GLAD...\n";
-		if (!gl::init((void*)glfwGetProcAddress)) {
-			std::cerr << "[FatalError]: Failed to init GLAD\n";
-			return false;
-		}
-		return true;
-	}
-
-	bool m_valid = 0;
-
 public:
-	Application() {
-		if (!initGLFW()) return;
-		framework.emplace(UpdateFunc{ this }, RenderFunc{ this });
-		if (!framework) return;
-		if (!initGLAD()) return;
-		if (!init()) return;
-		m_valid = 1;
+	Application()
+	    : framework(gm::FrameworkParameters{
+	          .Window{},
+	          .MainLoop{},
+	          .Render{ .EnableDepthTest = false, .EnableVSync = false } }) {
+		if (!init()) throw std::runtime_error(
+			"Failed to initialize Application.");
 	}
 
-	void run() { framework->run(); }
-	bool valid() const { return m_valid; }
-
-private:
-	void onKeyEvent(GLFWwindow* window, int key, int scancode, int action, int mods) {
-		if (action == GLFW_PRESS || action == GLFW_REPEAT) {
-			switch (key) {
-			case GLFW_KEY_SPACE: m_paused = !m_paused; break;
-			case GLFW_KEY_LEFT:
-				framework->setTickrate(
-				    std::max(1.0, framework->getTickrate() -
-					                  ((mods & GLFW_MOD_CONTROL) ? 30.0 : 1.0)));
-				std::cout << framework->getTickrate() << '\n';
-				break;
-			case GLFW_KEY_RIGHT:
-				framework->setTickrate(framework->getTickrate() +
-				                       ((mods & GLFW_MOD_CONTROL) ? 30.0 : 1.0));
-				std::cout << framework->getTickrate() << '\n';
-				break;
-			}
-		}
+	void run() {
+		framework.run([this]() { update(); },
+		              [this]() { render(); },
+		              gm::StatManager::ReportFunc);
 	}
 
 private:
 	bool init() {
-		tx::checkHardwareSupport();
-		tx::glfwSetKeyCallback<Application, &Application::onKeyEvent>(
-		    framework->getWindow(), this);
-		tx::glBasicSettings();
-		stbi_set_flip_vertically_on_load(true);
-		glfwSwapInterval(0); // turn off vsync
+		framework.input().onKey(
+		    [this](gm::InputKey key, gm::InputAction action, gm::InputMod mod) {
+			    if (action == gm::InputAction::Release) return;
+			    switch (key) {
+			    case gm::InputKey::Space: m_paused = !m_paused; break;
+			    case gm::InputKey::Left:
+				    framework.setTickRate(std::max(
+				        1.0, framework.getTickRate() -
+				                 ((tx::enumval(mod) & tx::enumval(gm::InputMod::Control)) ? 30.0 : 1.0)));
+				    std::cout << framework.getTickRate() << '\n';
+				    break;
+			    case gm::InputKey::Right:
+				    framework.setTickRate(
+				        framework.getTickRate() +
+				        ((tx::enumval(mod) & tx::enumval(gm::InputMod::Control)) ? 30.0 : 1.0));
+				    std::cout << framework.getTickRate() << '\n';
+				    break;
+			    default: break;
+			    }
+		    });
+		//framework.window().onResize(
+		//    [this](uvec2 dimension) { gm.resize(dimension); });
 
 		std::string demoPath;
 		{
@@ -119,7 +75,8 @@ private:
 		                      tx::ParticleDynamics::LuaApplication::RenderEngineArg reArg)
 		                   -> tx::ParticleDynamics::EngineCollection {
 			engine.emplace(engineArg.param, engineArg.config);
-			re.emplace(reArg.param, reArg.config, framework->getWindow());
+			re.emplace(reArg.param, reArg.config,
+			           tx::gm::impl::FrameworkAccessor::window(framework)->handle);
 			return { &engine.value(), &re.value() };
 		});
 		lua->init();
@@ -128,17 +85,21 @@ private:
 		if (!dbre) return false;
 
 		return true;
+
+
+		return true;
 	}
 
+	gm::Framework framework;
 	std::optional<tx::ParticleDynamics::Engine> engine;
 	std::optional<tx::ParticleDynamics::RenderEngine> re;
 	std::optional<tx::ParticleDynamics::LuaApplication> lua;
 
 	std::optional<tx::ParticleDynamics::DebugRenderer> dbre; // debug render engine
-
 	bool m_paused = false;
+
 	void update() {
-		re->update(framework->getWindow());
+		re->update(tx::gm::impl::FrameworkAccessor::window(framework)->handle);
 		if (m_paused) return;
 		lua->runtime();
 		engine->update();
@@ -159,16 +120,18 @@ private:
 	}
 };
 
+
 inline int application() {
-	std::cout << "Initializing Application...\n";
-	Application app;
-	if (!app.valid()) {
-		std::cerr << "[FatalError]: Failed to init Application\n";
+	try {
+		std::cout << "Initializing Application...\n";
+		Application app;
+
+		std::cout << "[Status]: Main Loop Starts.\n";
+		app.run();
+	} catch (const std::exception& e) {
+		std::cerr << "[FatalError]: " << e.what() << '\n';
 		return 1;
 	}
-
-	std::cout << "[Status]: Main Loop Starts\n";
-	app.run();
 
 	std::cout << "[Status]: Terminating...\n";
 	return 0;

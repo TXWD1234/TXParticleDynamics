@@ -25,10 +25,10 @@ tx_add_txlib(
 find_package(Lua 5.4 EXACT REQUIRED)
 include("${TXLib_SOURCE_DIR}/cmake/add_lib.cmake")
 tx_add_lib(
-	LIB_NAME sol2
-	LOCAL_DIR /home/TX_Jerry/Programming/dev/libs/sol2
+	NAME sol2
 	VERSION develop
 	REPOSITORY https://github.com/ThePhD/sol2.git
+	PACKAGE sol2
 )
 
 # Project

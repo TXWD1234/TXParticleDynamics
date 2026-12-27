@@ -1,9 +1,10 @@
 // Copyright (c) 2026 TXParticleDynamics. Licensed under the MIT License.
 
 #pragma once
-#include <filesystem>
 #include "tx/graphics.h"
 #include "tx/resource.h"
+#include <filesystem>
+#include <GLFW/glfw3.h>
 
 namespace fs = std::filesystem;
 
