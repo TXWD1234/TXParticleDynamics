@@ -33,6 +33,9 @@ done
 ```
 
 # Screenshot
+<a href="https://www.youtube.com/watch?v=UdJj06Pi6-c">
+  <img src="https://img.youtube.com/vi/UdJj06Pi6-c/maxresdefault.jpg" alt="Demo Video" width="600">
+</a>
 ![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/euler/docs/readme-assets/final-1.png)
 ![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/euler/docs/readme-assets/final-2.png)
 ![Screenshot](https://github.com/TXWD1234/TXParticleDynamics/raw/euler/docs/readme-assets/final-3.png)
@@ -122,3 +125,9 @@ In the demo program, user can utilize the following keys to navigate the space s
 - **Zoom (in/out):** Mouse Middle Button
 - **Pause:** Space Key
 - **Speed up / Slow down:** Right / Left Arrow Key
+
+# Credits
+*Project for Hackathon: [Terra](https://terra.hackclub.com), hosted by [Hackclub](https://www.hackclub.com).*
+Author: [TX_Jerry](https://github.com/TXWD1234)
+Language: C++, Lua, glsl, CMake
+Platform: Arch Linux
