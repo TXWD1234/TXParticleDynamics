@@ -17,8 +17,7 @@ endif()
 # TXLib
 include("${libs}/add_txlib.cmake")
 tx_add_txlib(
-	VERSION "refactor/lib-structure"
-	LOCAL_DIR "/home/TX_Jerry/Programming/dev/libs/TXLib"
+	VERSION "94f69bfb3fc7cb28e073974e629e2830ec38c0d9"
 )
 
 # Lua and sol2
